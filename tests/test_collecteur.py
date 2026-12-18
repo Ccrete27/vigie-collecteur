@@ -1,0 +1,324 @@
+"""Tests du collecteur. Chaque test pose son dépôt dans un dossier temporaire."""
+import ast
+import contextlib
+import io
+import json
+import os
+import pathlib
+import tempfile
+import unittest
+
+from vigie_collecteur import algorithmes, certificats, cli, collecte, cyclonedx, manifestes, parcours
+
+DONNEES = pathlib.Path(__file__).parent / "donnees"
+PAQUET = pathlib.Path(cli.__file__).parent
+
+
+def depot(fichiers):
+    """Un dépôt temporaire : {chemin relatif: texte ou octets}."""
+    dossier = tempfile.TemporaryDirectory()
+    for relatif, contenu in fichiers.items():
+        chemin = pathlib.Path(dossier.name, relatif)
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        (chemin.write_bytes if isinstance(contenu, bytes) else chemin.write_text)(contenu)
+    return dossier
+
+
+def tlv(etiquette, contenu):
+    """Un élément DER : étiquette, longueur, contenu."""
+    longueur = bytes([len(contenu)]) if len(contenu) < 128 else bytes([0x82]) + len(contenu).to_bytes(2, "big")
+    return bytes([etiquette]) + longueur + contenu
+
+
+def certificat_construit(oid_cle, oid_signature, cle_publique):
+    """Pas un vrai certificat : une structure X.509 minimale, pour le lecteur DER."""
+    algo, signature = tlv(0x30, tlv(0x06, oid_cle)), tlv(0x30, tlv(0x06, oid_signature))
+    nom = tlv(0x30, b"")
+    validite = tlv(0x30, tlv(0x17, b"260101000000Z") + tlv(0x17, b"360101000000Z"))
+    spki = tlv(0x30, algo + tlv(0x03, b"\x00" + cle_publique))
+    tbs = tlv(0x30, tlv(0xA0, tlv(0x02, b"\x02")) + tlv(0x02, b"\x01") + signature + nom + validite + nom + spki)
+    return tlv(0x30, tbs + signature + tlv(0x03, b"\x00" + bytes(16)))
+
+
+def purls(composants):
+    return sorted(c.purl for c in composants)
+
+
+class Manifestes(unittest.TestCase):
+    def test_package_lock_v3_avec_portee(self):
+        texte = json.dumps({"lockfileVersion": 3, "packages": {
+            "": {"name": "app", "version": "1.0.0"},
+            "node_modules/@noble/curves": {"version": "1.4.0"},
+            "node_modules/a/node_modules/b": {"version": "2.0.0"},
+            "node_modules/lien": {"resolved": "packages/lien", "link": True},
+            "packages/lien": {"name": "lien", "version": "0.0.1"}}})
+        self.assertEqual(purls(manifestes.package_lock(texte, "package-lock.json")),
+                         ["pkg:npm/%40noble/curves@1.4.0", "pkg:npm/b@2.0.0"])
+
+    def test_package_lock_v1(self):
+        texte = json.dumps({"lockfileVersion": 1, "dependencies": {
+            "node-forge": {"version": "1.3.1", "dependencies": {"x": {"version": "0.1.0"}}},
+            "local": {"version": "file:../local"}}})
+        self.assertEqual(purls(manifestes.package_lock(texte, "p")), ["pkg:npm/node-forge@1.3.1", "pkg:npm/x@0.1.0"])
+
+    def test_cargo_poetry_uv(self):
+        texte = '[[package]]\nname = "rustls"\nversion = "0.23.22"\n\n[[package]]\nname = "sans-version"\n'
+        self.assertEqual(purls(manifestes.cargo_lock(texte, "Cargo.lock")), ["pkg:cargo/rustls@0.23.22"])
+        self.assertEqual(purls(manifestes.poetry_ou_uv_lock(texte, "uv.lock")), ["pkg:pypi/rustls@0.23.22"])
+
+    def test_requirements_ne_garde_que_les_versions_exactes(self):
+        texte = ("cryptography==44.0.1\nrequests[socks]==2.32.3 ; python_version >= '3.9'\n"
+                 "django>=4.2\n# pyopenssl==1.0\n-r autre.txt\npaquet==1.0 \\\n    --hash=sha256:abc\n")
+        self.assertEqual(purls(manifestes.requirements(texte, "requirements.txt")),
+                         ["pkg:pypi/cryptography@44.0.1", "pkg:pypi/paquet@1.0", "pkg:pypi/requests@2.32.3"])
+
+    def test_pipfile_lock(self):
+        texte = json.dumps({"default": {"pyjwt": {"version": "==2.9.0"}}, "develop": {"x": {"version": "*"}}})
+        self.assertEqual(purls(manifestes.pipfile_lock(texte, "Pipfile.lock")), ["pkg:pypi/pyjwt@2.9.0"])
+
+    def test_go_mod_et_la_bibliotheque_standard(self):
+        texte = ("module exemple.fr/app\n\ngo 1.23.0\n\ntoolchain go1.24.3\n\n"
+                 "require golang.org/x/crypto v0.31.0\nrequire (\n\tgithub.com/cloudflare/circl v1.5.0 // indirect\n)\n")
+        self.assertEqual(purls(manifestes.go_mod(texte, "go.mod")), [
+            "pkg:golang/github.com/cloudflare/circl@v1.5.0", "pkg:golang/golang.org/x/crypto@v0.31.0",
+            "pkg:golang/stdlib@1.24.3"])
+        self.assertIn("pkg:golang/stdlib@1.22", purls(manifestes.go_mod("module m\ngo 1.22\n", "go.mod")))
+
+    def test_composer_gemfile_gradle(self):
+        composer = json.dumps({"packages": [{"name": "phpseclib/phpseclib", "version": "v3.0.42"}],
+                               "packages-dev": [{"name": "sans-espace", "version": "1"}]})
+        self.assertEqual(purls(manifestes.composer_lock(composer, "composer.lock")),
+                         ["pkg:composer/phpseclib/phpseclib@3.0.42"])
+        gem = "GEM\n  remote: https://rubygems.org/\n  specs:\n    openssl (3.2.0)\n      ipaddr (>= 1)\n\nPLATFORMS\n    ruby (1.0)\n"
+        self.assertEqual(purls(manifestes.gemfile_lock(gem, "Gemfile.lock")), ["pkg:gem/openssl@3.2.0"])
+        gradle = "# commentaire\n#g:a:9=x\norg.bouncycastle:bctls-jdk18on:1.81=runtimeClasspath\nempty=\n"
+        self.assertEqual(purls(manifestes.gradle_lockfile(gradle, "gradle.lockfile")),
+                         ["pkg:maven/org.bouncycastle/bctls-jdk18on@1.81"])
+
+    def test_lecteur_selon_le_nom(self):
+        self.assertIs(manifestes.lecteur("a/requirements-dev.txt"), manifestes.requirements)
+        self.assertIs(manifestes.lecteur("Cargo.lock"), manifestes.cargo_lock)
+        self.assertIsNone(manifestes.lecteur("notes.txt"))
+
+
+class Algorithmes(unittest.TestCase):
+    def cas(self, ligne, attendu):
+        self.assertEqual(sorted(algorithmes.dans_la_ligne(ligne)), sorted(attendu), ligne)
+
+    def test_reconnait(self):
+        self.cas('key, _ := rsa.GenerateKey(rand.Reader, 2048)', ["rsa"])
+        self.cas('KeyPairGenerator.getInstance("RSA")', ["rsa"])
+        self.cas("from cryptography.hazmat.primitives.asymmetric import ec, ed25519", ["ed25519"])
+        self.cas("curve := ecdh.X25519()", ["ecdh", "x25519"])
+        self.cas("CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}", ["x25519mlkem768"])
+        self.cas("import mlkem from '@noble/post-quantum/ml-kem'", ["ml-kem"])
+        self.cas("sig = ML_DSA_65.sign(sk, msg)", ["ml-dsa"])
+        self.cas("SLH-DSA-SHA2-128s", ["slh-dsa"])
+        self.cas("h = hashlib.md5(data)", ["md5"])
+        self.cas("MessageDigest.getInstance(\"SHA-1\")", ["sha-1"])
+        self.cas('Cipher.getInstance("DESede/CBC/PKCS5Padding")', ["3des"])
+        self.cas("ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:DHE-RSA-AES128;", ["ecdh", "ecdsa", "dh", "rsa"])
+        self.cas("DSA_generate_parameters_ex(dsa, 2048)", ["dsa"])
+
+    def test_ne_confond_pas(self):
+        self.cas("ML-DSA-44 et SLH-DSA", ["ml-dsa", "slh-dsa"])   # pas DSA
+        self.cas("ECDSA_sign(...)", ["ecdsa"])                    # pas DSA
+        self.cas("description = 'DES pommes'", [])
+        self.cas('{"id": "DSA-5678"}', [])                          # avis de sécurité Debian
+        self.cas("parsersa = 1; universal = 2; pkcs1 = 3", [])
+        self.cas("sha256 = hashlib.sha256()", [])
+
+
+class Certificats(unittest.TestCase):
+    def lire(self, nom, **options):
+        return certificats.dans_le_fichier((DONNEES / nom).read_bytes(), **options)
+
+    def test_certificats_faits_par_openssl(self):
+        # Valeurs attendues : sortie de « openssl x509 -text » sur les mêmes fichiers.
+        self.assertEqual(self.lire("rsa2048-sha256.pem")[0], [
+            {"cle": "1.2.840.113549.1.1.1", "parametre": "", "taille": 2048, "signature": "1.2.840.113549.1.1.11"}])
+        self.assertEqual(self.lire("rsa1024-sha1.pem")[0][0]["taille"], 1024)
+        self.assertEqual(self.lire("rsa1024-sha1.pem")[0][0]["signature"], "1.2.840.113549.1.1.5")
+        self.assertEqual(self.lire("ec-p256.pem")[0], [
+            {"cle": "1.2.840.10045.2.1", "parametre": "1.2.840.10045.3.1.7", "taille": 0,
+             "signature": "1.2.840.10045.4.3.2"}])
+        self.assertEqual(self.lire("ed25519.pem")[0][0]["cle"], "1.3.101.112")
+        self.assertEqual(self.lire("ec-p256.der", der_brut=True)[0], self.lire("ec-p256.pem")[0])
+
+    def test_der_brut_seulement_si_permis(self):
+        self.assertEqual(self.lire("ec-p256.der"), ([], 0, False))
+
+    def test_ml_dsa_construit(self):
+        # OID du NIST id-ml-dsa-65 (2.16.840.1.101.3.4.3.18) pour la clé et la signature.
+        oid = bytes([0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12])
+        infos = certificats.lire_certificat(certificat_construit(oid, oid, bytes(1952)))
+        self.assertEqual(infos, {"cle": "2.16.840.1.101.3.4.3.18", "parametre": "", "taille": 0,
+                                 "signature": "2.16.840.1.101.3.4.3.18"})
+        self.assertEqual(algorithmes.selon_oid(infos["cle"]), ("ml-dsa", "ML-DSA-65"))
+
+    def test_taille_rsa_au_bit_pres(self):
+        rsa = bytes([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01])
+        sha256_rsa = bytes([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B])
+        cle = tlv(0x30, tlv(0x02, b"\x00\x01" + bytes(128)) + tlv(0x02, b"\x01\x00\x01"))  # module de 1025 bits
+        infos = certificats.lire_certificat(certificat_construit(rsa, sha256_rsa, cle))
+        self.assertEqual((infos["cle"], infos["taille"]), ("1.2.840.113549.1.1.1", 1025))
+
+    def test_cle_privee_signalee_et_certificat_tronque(self):
+        cle = b"-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n"
+        tronque = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        self.assertEqual(certificats.dans_le_fichier(cle + tronque), ([], 1, True))
+
+    def test_oid_connus(self):
+        self.assertEqual(algorithmes.selon_oid("1.2.840.113549.1.1.11"), ("rsa", ""))
+        self.assertEqual(algorithmes.selon_oid("2.16.840.1.101.3.4.4.2"), ("ml-kem", "ML-KEM-768"))
+        self.assertEqual(algorithmes.selon_oid("2.16.840.1.101.3.4.3.31"), ("slh-dsa", ""))
+        self.assertEqual(algorithmes.selon_oid("2.16.840.1.101.3.4.3.32"), (None, ""))  # HashML-DSA : pas reconnu
+        self.assertEqual(algorithmes.selon_oid("1.3.101.110"), ("x25519", ""))
+
+
+class Collecte(unittest.TestCase):
+    def test_releve_un_depot(self):
+        with depot({
+            "src/tls.go": "package tls\n\nimport \"crypto/rsa\"\n// rien\nvar c = tls.X25519MLKEM768\n",
+            "requirements.txt": "cryptography==44.0.1\n",
+            "certs/serveur.pem": (DONNEES / "rsa1024-sha1.pem").read_bytes(),
+            "certs/serveur.key": b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+            "node_modules/x/index.js": "crypto.createHash('md5')\n",
+            "README.md": "RSA, MD5\n",
+        }) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.usages), {"rsa": [("src/tls.go", 3)], "x25519mlkem768": [("src/tls.go", 5)]})
+        self.assertEqual(purls(inventaire.composants), ["pkg:pypi/cryptography@44.0.1"])
+        self.assertEqual([f for f, _ in inventaire.certificats], ["certs/serveur.pem"])
+        self.assertEqual(inventaire.cles_privees, ["certs/serveur.key"])
+
+    def test_ne_suit_pas_les_liens_et_saute_les_gros_fichiers(self):
+        with depot({"dehors/secret.py": "rsa.\n"}) as ailleurs, depot({"a.py": "md5\n"}) as racine:
+            os.symlink(os.path.join(ailleurs, "dehors"), os.path.join(racine, "lien"))
+            os.symlink(os.path.join(ailleurs, "dehors", "secret.py"), os.path.join(racine, "b.py"))
+            pathlib.Path(racine, "gros.py").write_text("md5\n" * (parcours.TAILLE_LUE_MAX // 4 + 1))
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.usages), {"md5": [("a.py", 1)]})
+        self.assertEqual(inventaire.illisibles, [("gros.py", "trop lourd")])
+
+    def test_der_brut_lu_dans_un_cer_jamais_dans_un_key(self):
+        der = (DONNEES / "ec-p256.der").read_bytes()
+        with depot({"a.cer": der, "b.key": der}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual([f for f, _ in inventaire.certificats], ["a.cer"])
+
+    def test_preuves_plafonnees_total_compte(self):
+        with depot({"a.py": "md5\n" * (collecte.PREUVES_MAX + 7)}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(len(inventaire.usages["md5"]), collecte.PREUVES_MAX)
+        self.assertEqual(inventaire.totaux["md5"], collecte.PREUVES_MAX + 7)
+
+    def test_verrou_illisible_signale(self):
+        with depot({"package-lock.json": "{pas du json", "Cargo.lock": "[[package]\n"}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(inventaire.illisibles, [("Cargo.lock", "illisible (TOMLDecodeError)"),
+                                                 ("package-lock.json", "illisible (JSONDecodeError)")])
+
+
+class Document(unittest.TestCase):
+    def setUp(self):
+        self.racine = depot({
+            "src/a.py": "KEY = 'jeton-tres-secret'; rsa.encrypt(KEY)  # RSA\nk = mlkem.generate()\n",
+            "go.mod": "module m\ngo 1.24\n",
+            "certs/c.pem": (DONNEES / "rsa1024-sha1.pem").read_bytes(),
+            "certs/ec.pem": (DONNEES / "ec-p256.pem").read_bytes(),
+        })
+        inventaire = collecte.collecter(self.racine.name)
+        self.cbom = cyclonedx.document(inventaire, "Produit", "2.1", "2026-12-18T10:00:00Z",
+                                       "00000000-0000-4000-8000-000000000000")
+
+    def tearDown(self):
+        self.racine.cleanup()
+
+    def bien(self, ref):
+        return next(c for c in self.cbom["components"] if c["bom-ref"] == ref)
+
+    def test_aucun_code_dans_le_cbom(self):
+        self.assertNotIn("jeton-tres-secret", json.dumps(self.cbom))
+
+    def test_contenu(self):
+        self.assertEqual(self.cbom["metadata"]["component"], {"type": "application", "bom-ref": "produit",
+                                                              "name": "Produit", "version": "2.1"})
+        self.assertEqual(self.bien("pkg:golang/stdlib@1.24")["evidence"], {"occurrences": [{"location": "go.mod"}]})
+        rsa = self.bien("crypto/algorithme/rsa")
+        self.assertEqual(rsa["cryptoProperties"], {"assetType": "algorithm", "oid": "1.2.840.113549.1.1.1",
+                                                   "algorithmProperties": {"primitive": "pke",
+                                                                           "nistQuantumSecurityLevel": 0}})
+        self.assertEqual(rsa["evidence"]["occurrences"],
+                         [{"location": "src/a.py", "line": 1}, {"location": "certs/c.pem"}])
+        self.assertEqual(rsa["properties"], [{"name": "vigie:famille", "value": "vulnerable"},
+                                             {"name": "vigie:occurrences", "value": "2"}])
+        # Le niveau d'un algorithme post-quantique dépend de ses paramètres : il n'est pas inventé.
+        self.assertEqual(self.bien("crypto/algorithme/ml-kem")["cryptoProperties"]["algorithmProperties"],
+                         {"primitive": "kem"})
+        self.assertEqual(self.bien("crypto/algorithme/sha-1")["evidence"]["occurrences"], [{"location": "certs/c.pem"}])
+        cle = self.bien("crypto/cle-publique/1")
+        self.assertEqual(cle["name"], "Clé publique RSA")
+        self.assertEqual(cle["cryptoProperties"]["relatedCryptoMaterialProperties"],
+                         {"type": "public-key", "algorithmRef": "crypto/algorithme/rsa", "size": 1024})
+        self.assertEqual(self.bien("crypto/cle-publique/2")["name"], "Clé publique ECDSA P-256")
+        self.assertEqual(self.bien("crypto/certificat/2")["cryptoProperties"]["certificateProperties"], {
+            "certificateFormat": "X.509", "signatureAlgorithmRef": "crypto/algorithme/ecdsa",
+            "subjectPublicKeyRef": "crypto/cle-publique/2"})
+
+    def test_oid_inconnu(self):
+        inventaire = collecte.Inventaire()
+        inventaire.certificats.append(("x.pem", {"cle": "1.2.3.4", "parametre": "", "taille": 0, "signature": "1.2.3.4"}))
+        bien = next(c for c in cyclonedx.document(inventaire)["components"] if c["bom-ref"] == "crypto/algorithme/oid-1.2.3.4")
+        self.assertEqual((bien["name"], bien["cryptoProperties"]["oid"]), ("Algorithme 1.2.3.4", "1.2.3.4"))
+
+    def test_conforme_au_schema_cyclonedx_1_6(self):
+        try:
+            from cyclonedx.schema import SchemaVersion
+            from cyclonedx.validation.json import JsonStrictValidator
+        except ImportError:
+            if os.environ.get("VIGIE_SCHEMA_OBLIGATOIRE"):
+                raise
+            self.skipTest("cyclonedx-python-lib[json-validation] absent")
+        erreur = JsonStrictValidator(SchemaVersion.V1_6).validate_str(json.dumps(self.cbom))
+        self.assertIsNone(erreur, erreur)
+
+
+class LigneDeCommande(unittest.TestCase):
+    def test_ecrit_le_fichier_et_resume(self):
+        with depot({"a.go": "x := mlkem.GenerateKey768()\ny := md5.Sum(b)\n",
+                    "k.pem": b"-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n"}) as racine:
+            sortie = os.path.join(racine, "..", os.path.basename(racine) + ".cbom.json")
+            erreurs = io.StringIO()
+            with contextlib.redirect_stderr(erreurs):
+                self.assertEqual(cli.main([racine, "--sortie", sortie, "--produit", "P"]), 0)
+            cbom = json.loads(pathlib.Path(sortie).read_text())
+            os.remove(sortie)
+        self.assertEqual(cbom["metadata"]["component"]["name"], "P")
+        self.assertRegex(cbom["metadata"]["timestamp"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        resume = erreurs.getvalue()
+        self.assertIn("Post-quantiques : ML-KEM (1)", resume)
+        self.assertIn("Déjà faibles : MD5 (1)", resume)
+        self.assertIn("Vulnérables à un ordinateur quantique : aucun", resume)
+        self.assertIn("clé privée dans le dépôt : k.pem", resume)
+
+
+class SansReseau(unittest.TestCase):
+    INTERDITS = frozenset({"socket", "ssl", "http", "urllib.request", "ftplib", "smtplib", "subprocess", "asyncio",
+                 "requests", "httpx", "urllib3", "ctypes", "multiprocessing"})
+
+    def test_aucun_module_reseau_ni_execution(self):
+        for fichier in sorted(PAQUET.glob("*.py")):
+            for noeud in ast.walk(ast.parse(fichier.read_text())):
+                noms = ([a.name for a in noeud.names] if isinstance(noeud, ast.Import)
+                        else [noeud.module or ""] if isinstance(noeud, ast.ImportFrom) else [])
+                for nom in noms:
+                    racine = nom.split(".")[0]
+                    self.assertFalse(nom in self.INTERDITS or racine in self.INTERDITS - {"urllib"},
+                                     f"{fichier.name} importe {nom}")
+                if isinstance(noeud, ast.Call) and getattr(noeud.func, "id", "") in {"eval", "exec", "__import__"}:
+                    self.fail(f"{fichier.name} appelle {noeud.func.id}")
+
+
+if __name__ == "__main__":
+    unittest.main()

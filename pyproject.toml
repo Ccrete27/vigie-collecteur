@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vigie-collecteur"
+dynamic = ["version"]
+description = "Inventaire cryptographique (CBOM CycloneDX) d'un dépôt de code, en lecture seule, sans réseau."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+vigie-collecteur = "vigie_collecteur.cli:main"
+
+[project.urls]
+Source = "https://github.com/Ccrete27/vigie-collecteur"
+
+[tool.setuptools]
+packages = ["vigie_collecteur"]
+
+[tool.setuptools.dynamic]
+version = {attr = "vigie_collecteur.__version__"}
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "RUF"]
+ignore = ["E501"]

@@ -1,0 +1,61 @@
+name: Publier l'image signée
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write   # signature cosign sans clé (Sigstore, identité OIDC de GitHub)
+    env:
+      IMAGE: ghcr.io/ccrete27/vigie-collecteur
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: L'étiquette correspond à la version du paquet
+        run: |
+          version=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+)\"', open('vigie_collecteur/__init__.py').read())[1])")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Étiquette $GITHUB_REF_NAME, paquet $version"; exit 1; }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051  # v5.10.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - id: construction
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6.19.2
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Signer l'image (par son empreinte, jamais par son étiquette)
+        env:
+          EMPREINTE: ${{ steps.construction.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$EMPREINTE"
+      - name: Vérifier la signature
+        env:
+          EMPREINTE: ${{ steps.construction.outputs.digest }}
+        run: |
+          cosign verify "$IMAGE@$EMPREINTE" \
+            --certificate-identity "https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "Signée : $IMAGE@$EMPREINTE"

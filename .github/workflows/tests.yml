@@ -1,0 +1,44 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Outils de test
+        run: pip install "cyclonedx-python-lib[json-validation]==11.14.0" "ruff==0.17.8"
+      - name: Ruff
+        run: ruff check .
+      - name: Tests (schéma CycloneDX obligatoire)
+        env:
+          VIGIE_SCHEMA_OBLIGATOIRE: "1"
+        run: python -m unittest discover -s tests -t . -v
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Construire l'image
+        run: docker build -t vigie-collecteur:essai .
+      - name: Lancer l'image sans réseau, en lecture seule
+        run: |
+          docker run --rm --network none --read-only -v "$PWD:/src:ro" vigie-collecteur:essai /src --produit essai > cbom.json
+          python3 -c "import json; d = json.load(open('cbom.json')); assert d['specVersion'] == '1.6'; assert any(c['type'] == 'cryptographic-asset' for c in d['components']); print(len(d['components']), 'composants')"

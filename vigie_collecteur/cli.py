@@ -1,0 +1,53 @@
+"""vigie-collecteur CHEMIN [--sortie FICHIER] [--produit NOM] [--version VERSION]
+
+Le CBOM va dans le fichier demandé (ou sur la sortie standard) ; le résumé
+pour l'éditeur va sur la sortie d'erreur.
+"""
+import argparse
+import json
+import os
+import sys
+from datetime import UTC, datetime
+
+from . import __version__, algorithmes, collecte, cyclonedx
+
+
+def resume(inventaire):
+    lignes = [f"Dépendances : {len(inventaire.composants)}"]
+    for famille, titre in ((algorithmes.VULNERABLE, "Vulnérables à un ordinateur quantique"),
+                           (algorithmes.HYBRIDE, "Échange hybride"),
+                           (algorithmes.POST_QUANTIQUE, "Post-quantiques"),
+                           (algorithmes.FAIBLE, "Déjà faibles")):
+        trouves = [f"{a.nom} ({inventaire.totaux[a.cle]})" for a in algorithmes.CATALOGUE
+                   if a.famille == famille and inventaire.totaux.get(a.cle)]
+        lignes.append(f"{titre} : {', '.join(trouves) if trouves else 'aucun'}")
+    lignes.append(f"Certificats : {len(inventaire.certificats)}")
+    for fichier in inventaire.cles_privees:
+        lignes.append(f"Attention, clé privée dans le dépôt : {fichier}. Elle n'a pas été lue et n'entre pas dans le CBOM.")
+    for fichier, raison in inventaire.illisibles:
+        lignes.append(f"Non lu : {fichier} ({raison})")
+    lignes.append("Relisez le CBOM avant de le déposer : il ne contient que des noms de fichiers et des numéros de ligne.")
+    return "\n".join(lignes)
+
+
+def main(arguments=None):
+    analyse = argparse.ArgumentParser(prog="vigie-collecteur", description=__doc__.splitlines()[0])
+    analyse.add_argument("chemin", help="le dossier du dépôt à inventorier")
+    analyse.add_argument("--sortie", help="fichier où écrire le CBOM (sinon : sortie standard)")
+    analyse.add_argument("--produit", default="", help="nom du produit")
+    analyse.add_argument("--version-produit", default="", help="version du produit")
+    analyse.add_argument("--version", action="version", version=f"vigie-collecteur {__version__}")
+    options = analyse.parse_args(arguments)
+    if not os.path.isdir(options.chemin):
+        analyse.error(f"pas un dossier : {options.chemin}")
+    inventaire = collecte.collecter(options.chemin)
+    horodatage = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    texte = json.dumps(cyclonedx.document(inventaire, options.produit, options.version_produit, horodatage),
+                       ensure_ascii=False, indent=2) + "\n"
+    if options.sortie:
+        with open(options.sortie, "w", encoding="utf-8") as f:
+            f.write(texte)
+    else:
+        sys.stdout.write(texte)
+    print(resume(inventaire), file=sys.stderr)
+    return 0

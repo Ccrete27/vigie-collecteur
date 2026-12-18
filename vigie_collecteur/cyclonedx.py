@@ -1,0 +1,116 @@
+"""Le CBOM CycloneDX 1.6 : dépendances (avec purl) et biens cryptographiques.
+
+Le document ne contient aucune ligne de code : pour chaque usage, seulement le
+fichier et le numéro de ligne.
+"""
+import uuid
+from collections import defaultdict
+
+from . import __version__, algorithmes
+
+DEPOT_DU_COLLECTEUR = "https://github.com/Ccrete27/vigie-collecteur"
+
+
+def _ref_algorithme(cle):
+    return f"crypto/algorithme/{cle}"
+
+
+def _bibliotheques(composants):
+    par_purl = defaultdict(list)
+    for c in composants:
+        par_purl[c.purl].append(c)
+    sortie = []
+    for purl in sorted(par_purl):
+        premier = par_purl[purl][0]
+        element = {"type": "library", "bom-ref": purl, "name": premier.nom, "version": premier.version, "purl": purl}
+        if premier.espace:
+            element["group"] = premier.espace
+        element["evidence"] = {"occurrences": [{"location": f} for f in sorted({c.fichier for c in par_purl[purl]})]}
+        sortie.append(element)
+    return sortie
+
+
+def _algorithme(cle, emplacements, total, oid_inconnu=""):
+    if cle in algorithmes.PAR_CLE:
+        a = algorithmes.PAR_CLE[cle]
+        nom, primitive, famille, oid, niveau = a.nom, a.primitive, a.famille, a.oid, a.niveau_quantique
+    else:
+        nom, primitive, famille, oid, niveau = f"Algorithme {oid_inconnu}", "unknown", "inconnue", oid_inconnu, None
+    proprietes = {"primitive": primitive}
+    if niveau is not None:
+        proprietes["nistQuantumSecurityLevel"] = niveau
+    crypto = {"assetType": "algorithm", "algorithmProperties": proprietes}
+    if oid:
+        crypto["oid"] = oid
+    occurrences = []
+    for fichier, ligne in emplacements:
+        occurrence = {"location": fichier}
+        if ligne:
+            occurrence["line"] = ligne
+        occurrences.append(occurrence)
+    return {
+        "type": "cryptographic-asset", "bom-ref": _ref_algorithme(cle), "name": nom,
+        "cryptoProperties": crypto,
+        "evidence": {"occurrences": occurrences},
+        "properties": [{"name": "vigie:famille", "value": famille},
+                       {"name": "vigie:occurrences", "value": str(total)}],
+    }
+
+
+def document(inventaire, produit="", version_produit="", horodatage="", numero_serie=""):
+    usages = {cle: list(v) for cle, v in inventaire.usages.items()}
+    totaux = dict(inventaire.totaux)
+    materiaux, certificats = [], []
+    for n, (fichier, infos) in enumerate(inventaire.certificats, 1):
+        cle, parametre = algorithmes.selon_oid(infos["cle"])
+        cle = cle or f"oid-{infos['cle']}"
+        refs_signature = []
+        cle_signature, _ = algorithmes.selon_oid(infos["signature"])
+        cle_signature = cle_signature or f"oid-{infos['signature']}"
+        refs_signature.append(cle_signature)
+        faible = algorithmes.OID_SIGNATURE.get(infos["signature"])
+        if faible:
+            refs_signature.append(faible)
+        for k in {cle, *refs_signature}:
+            usages.setdefault(k, []).append((fichier, 0))
+            totaux[k] = totaux.get(k, 0) + 1
+        nom_cle = parametre or algorithmes.COURBES.get(infos["parametre"]) or ""
+        materiau = {
+            "type": "cryptographic-asset", "bom-ref": f"crypto/cle-publique/{n}",
+            "name": " ".join(filter(None, ["Clé publique", algorithmes.PAR_CLE[cle].nom if cle in algorithmes.PAR_CLE
+                                           else infos["cle"], nom_cle])),
+            "cryptoProperties": {"assetType": "related-crypto-material", "oid": infos["cle"],
+                                 "relatedCryptoMaterialProperties": {"type": "public-key",
+                                                                     "algorithmRef": _ref_algorithme(cle)}},
+            "evidence": {"occurrences": [{"location": fichier}]},
+        }
+        if infos["taille"]:
+            materiau["cryptoProperties"]["relatedCryptoMaterialProperties"]["size"] = infos["taille"]
+        materiaux.append(materiau)
+        certificats.append({
+            "type": "cryptographic-asset", "bom-ref": f"crypto/certificat/{n}", "name": f"Certificat {n}",
+            "cryptoProperties": {"assetType": "certificate", "certificateProperties": {
+                "certificateFormat": "X.509",
+                "signatureAlgorithmRef": _ref_algorithme(cle_signature),
+                "subjectPublicKeyRef": f"crypto/cle-publique/{n}"}},
+            "evidence": {"occurrences": [{"location": fichier}]},
+        })
+    biens = [_algorithme(cle, usages[cle], totaux[cle], oid_inconnu=cle[4:] if cle.startswith("oid-") else "")
+             for cle in sorted(usages)]
+    produit_element = {"type": "application", "bom-ref": "produit", "name": produit or "produit"}
+    if version_produit:
+        produit_element["version"] = version_produit
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "serialNumber": f"urn:uuid:{numero_serie or uuid.uuid4()}",
+        "version": 1,
+        "metadata": {
+            **({"timestamp": horodatage} if horodatage else {}),
+            "tools": {"components": [{
+                "type": "application", "name": "vigie-collecteur", "version": __version__,
+                "externalReferences": [{"type": "vcs", "url": DEPOT_DU_COLLECTEUR}]}]},
+            "component": produit_element,
+        },
+        "components": _bibliotheques(inventaire.composants) + biens + materiaux + certificats,
+    }
