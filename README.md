@@ -23,7 +23,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.1.0
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.1.1
 vigie-collecteur . --sortie cbom.json
 ```
 
