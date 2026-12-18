@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 LABEL org.opencontainers.image.source="https://github.com/Ccrete27/vigie-collecteur" \
       org.opencontainers.image.licenses="Apache-2.0" \
