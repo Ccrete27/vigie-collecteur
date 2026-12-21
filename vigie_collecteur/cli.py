@@ -9,7 +9,7 @@ import os
 import sys
 from datetime import UTC, datetime
 
-from . import __version__, algorithmes, collecte, cyclonedx, imports
+from . import __version__, algorithmes, collecte, cyclonedx, imports, tls
 
 
 def resume(inventaire):
@@ -24,6 +24,14 @@ def resume(inventaire):
                    if a.famille == famille and inventaire.totaux.get(a.cle)]
         lignes.append(f"{titre} : {', '.join(trouves) if trouves else 'aucun'}")
     lignes.append(f"Certificats : {len(inventaire.certificats)}")
+    lignes.append(f"Configurations TLS : {len(inventaire.tls)}")
+    for r in inventaire.tls:
+        versions = ", ".join(r.versions) or "non écrites"
+        if r.toutes_versions:
+            versions = "toutes" + (f" sauf {', '.join(r.versions_refusees)}" if r.versions_refusees else "")
+        elif r.versions_refusees:
+            versions += f" ; refusées : {', '.join(r.versions_refusees)}"
+        lignes.append(f"  {tls.LIBELLES[r.source]}, {r.fichier} : versions {versions}")
     for fichier in inventaire.cles_privees:
         lignes.append(f"Attention, clé privée dans le dépôt : {fichier}. Elle n'a pas été lue et n'entre pas dans le CBOM.")
     for fichier, raison in inventaire.illisibles:
