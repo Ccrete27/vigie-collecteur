@@ -83,7 +83,16 @@ def _protocoles(inventaire, presents):
     return sortie
 
 
-def _algorithme(cle, emplacements, total, par_contexte, oid_inconnu=""):
+def _fournisseurs(inventaire):
+    """Les dépendances « provides » de CycloneDX : la bibliothèque importée fournit
+    l'algorithme appelé à travers elle."""
+    par_bibliotheque = defaultdict(set)
+    for algorithme, bibliotheque in inventaire.appels:
+        par_bibliotheque[bibliotheque].add(_ref_algorithme(algorithme))
+    return [{"ref": f"import/{b}", "provides": sorted(par_bibliotheque[b])} for b in sorted(par_bibliotheque)]
+
+
+def _algorithme(cle, emplacements, total, par_contexte, oid_inconnu="", appels=()):
     if cle in algorithmes.PAR_CLE:
         a = algorithmes.PAR_CLE[cle]
         nom, primitive, famille, oid, niveau = a.nom, a.primitive, a.famille, a.oid, a.niveau_quantique
@@ -110,7 +119,8 @@ def _algorithme(cle, emplacements, total, par_contexte, oid_inconnu=""):
         "properties": [{"name": "vigie:famille", "value": famille},
                        {"name": "vigie:occurrences", "value": str(total)},
                        *({"name": f"vigie:occurrences:{ou}", "value": str(n)}
-                         for ou, n in sorted(par_contexte.items()))],
+                         for ou, n in sorted(par_contexte.items())),
+                       *({"name": f"vigie:appels:{b}", "value": str(n)} for b, n in sorted(appels))],
     }
 
 
@@ -157,11 +167,13 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
             "evidence": {"occurrences": [{"location": fichier}]},
         })
     biens = [_algorithme(cle, usages[cle], totaux[cle], par_contexte[cle],
-                         oid_inconnu=cle[4:] if cle.startswith("oid-") else "")
+                         oid_inconnu=cle[4:] if cle.startswith("oid-") else "",
+                         appels=[(b, n) for (a, b), n in inventaire.appels.items() if a == cle])
              for cle in sorted(usages)]
     produit_element = {"type": "application", "bom-ref": "produit", "name": produit or "produit"}
     if version_produit:
         produit_element["version"] = version_produit
+    fournisseurs = _fournisseurs(inventaire)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
@@ -176,4 +188,5 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
         },
         "components": (_bibliotheques(inventaire.composants) + _importees(inventaire) + biens + materiaux
                        + certificats + _protocoles(inventaire, usages)),
+        **({"dependencies": fournisseurs} if fournisseurs else {}),
     }

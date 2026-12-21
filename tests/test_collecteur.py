@@ -8,7 +8,7 @@ import pathlib
 import tempfile
 import unittest
 
-from vigie_collecteur import (algorithmes, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes, parcours,
+from vigie_collecteur import (algorithmes, appels, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes, parcours,
                               tls)
 
 DONNEES = pathlib.Path(__file__).parent / "donnees"
@@ -325,6 +325,111 @@ class Imports(unittest.TestCase):
             inventaire = collecte.collecter(racine)
         self.assertEqual(len(inventaire.imports["python-ssl"]), collecte.PREUVES_MAX)
         self.assertEqual(inventaire.imports_totaux["python-ssl"], collecte.PREUVES_MAX + 3)
+
+
+class Appels(unittest.TestCase):
+    def noms(self, extension, texte):
+        return appels.noms_lies(texte.splitlines(), extension)
+
+    def test_python(self):
+        self.assertEqual(self.noms(".py", "from cryptography.hazmat.primitives.asymmetric import rsa, ec as courbes\n"
+                                          "import nacl.public, hashlib, Crypto as C\nimport json\n"
+                                          "from monpaquet import rsa2\n"),
+                         {"rsa": "python-cryptography", "courbes": "python-cryptography", "nacl": "pynacl",
+                          "C": "pycryptodome"})
+
+    def test_go_seul_alias_et_bloc(self):
+        self.assertEqual(self.noms(".go", 'import "crypto/rsa"\nimport (\n\tt "crypto/tls"\n\t"fmt"\n'
+                                          '\t"golang.org/x/crypto/ssh"\n)\n"crypto/ecdh"\n'),
+                         {"rsa": "go-crypto", "t": "go-crypto", "ssh": "go-x-crypto"})
+
+    def test_javascript(self):
+        self.assertEqual(self.noms(".ts", "const crypto = require('node:crypto');\n"
+                                          "const { generateKeyPairSync: gen, sign } = require('crypto');\n"
+                                          "import forge, * as f from 'node-forge';\n"
+                                          "import { ed25519 as ed, x25519 } from '@noble/curves/ed25519';\n"
+                                          "import lodash from 'lodash';\n"),
+                         {"crypto": "node-crypto", "gen": "node-crypto", "sign": "node-crypto", "forge": "node-forge",
+                          "f": "node-forge", "ed": "noble-curves", "x25519": "noble-curves"})
+
+    def test_rust(self):
+        self.assertEqual(self.noms(".rs", "use ring::{signature, agreement::X25519 as XX};\n"
+                                          "pub use rustls::ClientConfig;\nuse serde::Serialize;\nuse ring;\n"
+                                          "use ring::{aead::Aad};\nuse ring::digest::*;\n"),
+                         {"ring": "ring", "signature": "ring", "XX": "ring", "rustls": "rustls",
+                          "ClientConfig": "rustls", "Aad": "ring"})
+
+    def test_java_php_ruby_et_c(self):
+        self.assertEqual(self.noms(".java", "import java.security.KeyPairGenerator;\nimport javax.crypto.*;\n"
+                                            "import static org.bouncycastle.util.Arrays.copy;\nimport java.util.List;\n"),
+                         {"KeyPairGenerator": "java-jca", "copy": "bouncy-castle"})
+        self.assertEqual(self.noms(".php", "use phpseclib3\\Crypt\\RSA;\nuse Defuse\\Crypto\\Key as Cle;\n"),
+                         {"RSA": "phpseclib", "Cle": "defuse-php-encryption"})
+        self.assertEqual(self.noms(".rb", "require 'openssl'\nrequire 'rbnacl'\nrequire 'json'\n"),
+                         {"OpenSSL": "ruby-openssl", "RbNaCl": "rbnacl"})
+        self.assertEqual(self.noms(".c", "#include <openssl/evp.h>\n"), {})
+        self.assertEqual(self.noms(".txt", "import rsa\n"), {})
+
+    def test_un_appel_est_un_nom_lie_suivi_d_un_point_d_un_double_deux_points_ou_d_une_parenthese(self):
+        noms = {"rsa": "a", "Cipher": "b", "ring": "c", "RSA": "d", "gen": "e"}
+        motif = appels.motif(noms)
+        tout = lambda p: True  # noqa: E731
+        self.assertEqual(appels.dans_la_ligne("k = rsa.generate()", motif, noms, tout), {"a"})
+        self.assertEqual(appels.dans_la_ligne('Cipher.getInstance("RSA") ring::x', motif, noms, tout), {"b", "c"})
+        self.assertEqual(appels.dans_la_ligne("new RSA\\Key() gen ('x')", motif, noms, tout), {"d", "e"})
+        self.assertEqual(appels.dans_la_ligne("rsa_x.y = myrsa.z + o.rsa.k + $rsa.k + rsa = 1", motif, noms, tout),
+                         set())
+        self.assertEqual(appels.dans_la_ligne("rsa.x", motif, noms, lambda p: False), set())
+        self.assertEqual(appels.dans_la_ligne("rsa.x", None, {}, tout), set())
+        self.assertIsNone(appels.motif({}))
+
+    def test_collecte(self):
+        with depot({
+            "a.py": "from cryptography.hazmat.primitives.asymmetric import rsa, ec as courbes\nimport hashlib\n"
+                    "k = rsa.generate_private_key(65537, 2048)  # RSA\n# rsa.generate RSA\nx = 'rsa.y RSA'\n"
+                    "c = courbes.ECDSA(h)\nd = courbes.ECDSA(h)\ne = courbes.generate()  # ECDSA\n",
+            "doc.py": 'import ssl\n"""\nfrom cryptography.hazmat.primitives.asymmetric import rsa\n"""\nk = rsa.generate(RSA)\n',
+            "b.go": 'package b\n\nimport (\n\tt "crypto/tls"\n\t"crypto/mlkem"\n)\n\nvar c = t.X25519MLKEM768\n'
+                    "k, _ := mlkem.GenerateKey768()\n",
+            "C.java": 'import java.security.KeyPairGenerator;\nimport javax.crypto.*;\n'
+                      'class C { void f() { KeyPairGenerator.getInstance("RSA"); Cipher.getInstance("RSA"); } }\n',
+            "l.rs": "use ring::{signature, agreement::X25519 as XX};\nlet a = ring::agreement::X25519;\n",
+            "sans.py": "import json\nk = rsa.generate()\n",
+            "c.py": "# from cryptography import rsa\nk = rsa.generate(RSA)\n",
+            "tests/t.py": "from cryptography.hazmat.primitives.asymmetric import rsa\nrsa.generate()\n",
+        }) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.appels), {
+            ("rsa", "python-cryptography"): 2, ("ecdsa", "python-cryptography"): 2,
+            ("x25519mlkem768", "go-crypto"): 1, ("ml-kem", "go-crypto"): 1,
+            ("rsa", "java-jca"): 1, ("x25519", "ring"): 1})
+
+    def test_dans_le_cbom(self):
+        with depot({"a.py": "from cryptography.hazmat.primitives.asymmetric import rsa\nimport nacl.public\n"
+                            "k = rsa.generate_private_key()\nb = nacl.public.Box(RSA)\n",
+                    "b.go": 'import "crypto/mlkem"\nk := mlkem.GenerateKey768()\n'}) as racine:
+            inventaire = collecte.collecter(racine)
+        cbom = cyclonedx.document(inventaire)
+        self.assertEqual(cbom["dependencies"], [
+            {"ref": "import/go-crypto", "provides": ["crypto/algorithme/ml-kem"]},
+            {"ref": "import/pynacl", "provides": ["crypto/algorithme/rsa"]},
+            {"ref": "import/python-cryptography", "provides": ["crypto/algorithme/rsa"]}])
+        rsa = next(c for c in cbom["components"] if c["bom-ref"] == "crypto/algorithme/rsa")
+        self.assertEqual(rsa["properties"][-2:], [{"name": "vigie:appels:pynacl", "value": "1"},
+                                                  {"name": "vigie:appels:python-cryptography", "value": "1"}])
+        try:
+            from cyclonedx.schema import SchemaVersion
+            from cyclonedx.validation.json import JsonStrictValidator
+        except ImportError:
+            if os.environ.get("VIGIE_SCHEMA_OBLIGATOIRE"):
+                raise
+            return
+        self.assertIsNone(JsonStrictValidator(SchemaVersion.V1_6).validate_str(json.dumps(cbom)))
+        self.assertNotIn("dependencies", cyclonedx.document(collecte.Inventaire()))
+        resume = cli.resume(inventaire)
+        self.assertIn("Algorithmes appelés à travers une bibliothèque : ML-KEM par Bibliothèque standard de Go (crypto) "
+                      "(1), RSA par PyNaCl (libsodium) (1), RSA par cryptography (Python) (1)", resume)
+        self.assertIn("Algorithmes appelés à travers une bibliothèque : aucun", cli.resume(collecte.Inventaire()))
 
 
 class Certificats(unittest.TestCase):

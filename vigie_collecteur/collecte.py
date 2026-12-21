@@ -4,7 +4,7 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from . import algorithmes, certificats, contexte, imports, manifestes, parcours, tls
+from . import algorithmes, appels, certificats, contexte, imports, manifestes, parcours, tls
 
 PREUVES_MAX = 50   # emplacements gardés par algorithme et par contexte ; le total est compté à part
 
@@ -18,6 +18,7 @@ class Inventaire:
     imports: dict = field(default_factory=lambda: defaultdict(list))    # bibliothèque → [(fichier, ligne, contexte)]
     imports_totaux: dict = field(default_factory=lambda: defaultdict(int))
     imports_par_contexte: dict = field(default_factory=lambda: defaultdict(int))
+    appels: dict = field(default_factory=lambda: defaultdict(int))      # (algorithme, bibliothèque) → nombre de lignes
     certificats: list = field(default_factory=list)                     # [(fichier, infos)]
     tls: list = field(default_factory=list)                             # [tls.Reglage]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
@@ -83,12 +84,17 @@ def _lire_le_code(inventaire, relatif, extension, texte):
     hors_chaine = contexte.hors_chaine(extension)
     lignes = texte.splitlines()
     masques = None
+    importees, lignes_d_import = set(), set()
     for cle, numero, (ligne_cle, colonne) in imports.dans_le_texte(lignes, extension):
+        lignes_d_import.add(numero)
         if masques is None:
             masques = contexte.masques("\n".join(lignes), extension)
         # Un import dans un commentaire ou une chaîne n'en est pas un.
         if contexte.selon_masque(masques[ligne_cle - 1], colonne) == contexte.CODE:
             _noter_import(inventaire, cle, relatif, numero, contexte.TEST if test else contexte.CODE)
+            importees.add(cle)
+    noms = {nom: cle for nom, cle in appels.noms_lies(lignes, extension).items() if cle in importees} if importees else {}
+    motif = appels.motif(noms)
     for numero, ligne in enumerate(lignes, 1):
         trouvees = algorithmes.positions_dans_la_ligne(ligne)
         if not trouvees:
@@ -103,3 +109,8 @@ def _lire_le_code(inventaire, relatif, extension, texte):
                 ou = max((contexte.selon_masque(masque, p, hors_chaine) for p in positions),
                          key=contexte.FORCE.get)
             _noter(inventaire, cle, relatif, numero, ou)
+            # Une ligne d'import n'appelle rien.
+            if ou != contexte.COMMENTAIRE and numero not in lignes_d_import:
+                for bibliotheque in appels.dans_la_ligne(ligne, motif, noms,
+                                                         lambda p, m=masque: p >= len(m) or m[p] == "c"):
+                    inventaire.appels[(cle, bibliotheque)] += 1
