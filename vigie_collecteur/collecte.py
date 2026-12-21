@@ -1,9 +1,9 @@
-"""Le relevé d'un dépôt : dépendances, usages d'algorithmes, certificats."""
+"""Le relevé d'un dépôt : dépendances, bibliothèques crypto importées, usages d'algorithmes, certificats."""
 import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from . import algorithmes, certificats, contexte, manifestes, parcours
+from . import algorithmes, certificats, contexte, imports, manifestes, parcours
 
 PREUVES_MAX = 50   # emplacements gardés par algorithme et par contexte ; le total est compté à part
 
@@ -14,6 +14,9 @@ class Inventaire:
     usages: dict = field(default_factory=lambda: defaultdict(list))     # clé → [(fichier, ligne, contexte)]
     totaux: dict = field(default_factory=lambda: defaultdict(int))      # clé → nombre de lignes
     par_contexte: dict = field(default_factory=lambda: defaultdict(int))  # (clé, contexte) → nombre de lignes
+    imports: dict = field(default_factory=lambda: defaultdict(list))    # bibliothèque → [(fichier, ligne, contexte)]
+    imports_totaux: dict = field(default_factory=lambda: defaultdict(int))
+    imports_par_contexte: dict = field(default_factory=lambda: defaultdict(int))
     certificats: list = field(default_factory=list)                     # [(fichier, infos)]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
     illisibles: list = field(default_factory=list)                      # [(fichier, raison)]
@@ -24,6 +27,13 @@ def _noter(inventaire, cle, fichier, ligne, ou):
     inventaire.par_contexte[(cle, ou)] += 1
     if inventaire.par_contexte[(cle, ou)] <= PREUVES_MAX:
         inventaire.usages[cle].append((fichier, ligne, ou))
+
+
+def _noter_import(inventaire, cle, fichier, ligne, ou):
+    inventaire.imports_totaux[cle] += 1
+    inventaire.imports_par_contexte[(cle, ou)] += 1
+    if inventaire.imports_par_contexte[(cle, ou)] <= PREUVES_MAX:
+        inventaire.imports[cle].append((fichier, ligne, ou))
 
 
 def collecter(racine):
@@ -68,6 +78,12 @@ def _lire_le_code(inventaire, relatif, extension, texte):
     hors_chaine = contexte.hors_chaine(extension)
     lignes = texte.splitlines()
     masques = None
+    for cle, numero, (ligne_cle, colonne) in imports.dans_le_texte(lignes, extension):
+        if masques is None:
+            masques = contexte.masques("\n".join(lignes), extension)
+        # Un import dans un commentaire ou une chaîne n'en est pas un.
+        if contexte.selon_masque(masques[ligne_cle - 1], colonne) == contexte.CODE:
+            _noter_import(inventaire, cle, relatif, numero, contexte.TEST if test else contexte.CODE)
     for numero, ligne in enumerate(lignes, 1):
         trouvees = algorithmes.positions_dans_la_ligne(ligne)
         if not trouvees:

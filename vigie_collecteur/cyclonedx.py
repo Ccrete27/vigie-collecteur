@@ -1,4 +1,5 @@
-"""Le CBOM CycloneDX 1.6 : dépendances (avec purl) et biens cryptographiques.
+"""Le CBOM CycloneDX 1.6 : dépendances (avec purl), bibliothèques crypto importées
+et biens cryptographiques.
 
 Le document ne contient aucune ligne de code : pour chaque usage, seulement le
 fichier et le numéro de ligne.
@@ -6,7 +7,7 @@ fichier et le numéro de ligne.
 import uuid
 from collections import defaultdict
 
-from . import __version__, algorithmes
+from . import __version__, algorithmes, imports
 
 DEPOT_DU_COLLECTEUR = "https://github.com/Ccrete27/vigie-collecteur"
 
@@ -26,6 +27,26 @@ def _bibliotheques(composants):
         if premier.espace:
             element["group"] = premier.espace
         element["evidence"] = {"occurrences": [{"location": f} for f in sorted({c.fichier for c in par_purl[purl]})]}
+        sortie.append(element)
+    return sortie
+
+
+def _importees(inventaire):
+    """Une bibliothèque crypto que le code importe : un composant « library » sans
+    version (la version se lit dans les dépendances déclarées), marqué
+    vigie:preuve = import, avec chaque import en preuve."""
+    sortie = []
+    for cle in sorted(inventaire.imports):
+        b = imports.PAR_CLE[cle]
+        element = {"type": "library", "bom-ref": f"import/{cle}", "name": b.nom}
+        if b.purl:
+            element["purl"] = b.purl
+        element["evidence"] = {"occurrences": [{"location": f, "line": n, "additionalContext": ou}
+                                               for f, n, ou in inventaire.imports[cle]]}
+        par_contexte = sorted((ou, n) for (k, ou), n in inventaire.imports_par_contexte.items() if k == cle)
+        element["properties"] = [{"name": "vigie:preuve", "value": "import"},
+                                 {"name": "vigie:imports", "value": str(inventaire.imports_totaux[cle])},
+                                 *({"name": f"vigie:imports:{ou}", "value": str(n)} for ou, n in par_contexte)]
         sortie.append(element)
     return sortie
 
@@ -121,5 +142,5 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
                 "externalReferences": [{"type": "vcs", "url": DEPOT_DU_COLLECTEUR}]}]},
             "component": produit_element,
         },
-        "components": _bibliotheques(inventaire.composants) + biens + materiaux + certificats,
+        "components": _bibliotheques(inventaire.composants) + _importees(inventaire) + biens + materiaux + certificats,
     }

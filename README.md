@@ -15,7 +15,7 @@ Il fonctionne chez l'éditeur, sur sa machine :
 Depuis le dossier du dépôt :
 
 ```
-docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.1 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
+docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.2 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
 ```
 
 Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relisez-le, puis déposez-le dans votre espace Vigie.
@@ -23,7 +23,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.1.1
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.2.0
 vigie-collecteur . --sortie cbom.json
 ```
 
@@ -32,7 +32,7 @@ vigie-collecteur . --sortie cbom.json
 Chaque image publiée est signée avec cosign, sans clé (Sigstore), par le workflow `publier.yml` de ce dépôt :
 
 ```
-cosign verify ghcr.io/ccrete27/vigie-collecteur:0.1 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ccrete27/vigie-collecteur:0.2 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Ce qui est relevé
@@ -40,6 +40,7 @@ cosign verify ghcr.io/ccrete27/vigie-collecteur:0.1 --certificate-identity-regex
 | Quoi | Comment |
 |---|---|
 | Dépendances | `package-lock.json`, `npm-shrinkwrap.json`, `Cargo.lock`, `go.mod` (et la bibliothèque standard de Go), `requirements*.txt` (versions exactes), `poetry.lock`, `uv.lock`, `Pipfile.lock`, `composer.lock`, `Gemfile.lock`, `gradle.lockfile` |
+| Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), PHP, Ruby |
 | Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, X25519MLKEM768, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
 | Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature |
 
@@ -56,21 +57,74 @@ Chaque occurrence d'algorithme porte son contexte (`additionalContext` de l'occu
 
 L'analyse est lexicale, langage par langage : rien n'est compilé ni exécuté. Quand un même algorithme apparaît plusieurs fois sur une ligne, le contexte retenu est le plus fort (`code` et `configuration`, puis `chaine`, puis `commentaire`). Au plus 50 emplacements sont gardés par algorithme et par contexte ; les totaux sont complets.
 
+### Bibliothèques crypto importées
+
+Une dépendance déclarée peut n'être jamais chargée, et une bibliothèque standard (module crypto de Node, Java JCA, bibliothèque standard de Go) n'est déclarée nulle part. L'import dit quelle bibliothèque le code charge. Seuls les modules du catalogue sont relevés : un module interne du dépôt n'entre jamais dans le CBOM. Un import dans un commentaire ou une chaîne ne compte pas ; dans un fichier de test, il a le contexte `test`.
+
+| Langage | Bibliothèque | Modules relevés |
+|---|---|---|
+| Python | cryptography (Python) | `cryptography` |
+| Python | PyNaCl (libsodium) | `nacl` |
+| Python | PyCryptodome | `Crypto`, `Cryptodome` |
+| Python | pyOpenSSL | `OpenSSL` |
+| Python | ssl (bibliothèque standard de Python) | `ssl` |
+| Python | liboqs-python (Open Quantum Safe) | `oqs` |
+| JavaScript, TypeScript | Module crypto de Node.js | `crypto`, `node:crypto`, `tls`, `node:tls` |
+| JavaScript, TypeScript | node-forge | `node-forge` |
+| JavaScript, TypeScript | TweetNaCl.js | `tweetnacl` |
+| JavaScript, TypeScript | libsodium.js | `libsodium-wrappers`, `libsodium-wrappers-sumo` |
+| JavaScript, TypeScript | @noble/curves | `@noble/curves` |
+| JavaScript, TypeScript | @noble/post-quantum | `@noble/post-quantum` |
+| JavaScript, TypeScript | jose (JavaScript) | `jose` |
+| JavaScript, TypeScript | crypto-js | `crypto-js` |
+| Go | Bibliothèque standard de Go (crypto) | `crypto/`, `crypto` |
+| Go | golang.org/x/crypto | `golang.org/x/crypto` |
+| Go | CIRCL (Cloudflare) | `github.com/cloudflare/circl` |
+| Rust | ring | `ring` |
+| Rust | rustls | `rustls` |
+| Rust | openssl (Rust) | `openssl` |
+| Rust | aws-lc-rs | `aws_lc_rs` |
+| Rust | sodiumoxide (libsodium) | `sodiumoxide` |
+| Rust | oqs (Open Quantum Safe, Rust) | `oqs` |
+| Java, Kotlin, Scala, Groovy | Java JCA et JSSE (bibliothèque standard) | `javax.crypto`, `java.security`, `javax.net.ssl` |
+| Java, Kotlin, Scala, Groovy | Bouncy Castle | `org.bouncycastle` |
+| C, C++, Objective-C | OpenSSL (ou une bibliothèque compatible : BoringSSL, LibreSSL) | `openssl/` |
+| C, C++, Objective-C | libsodium | `sodium.h`, `sodium/` |
+| C, C++, Objective-C | Mbed TLS | `mbedtls/`, `psa/crypto.h` |
+| C, C++, Objective-C | Botan | `botan/` |
+| C, C++, Objective-C | wolfSSL | `wolfssl/` |
+| C, C++, Objective-C | GnuTLS | `gnutls/` |
+| C, C++, Objective-C | liboqs (Open Quantum Safe) | `oqs/` |
+| PHP | phpseclib | `phpseclib3`, `phpseclib` |
+| PHP | Halite (Paragon IE) | `ParagonIE\Halite` |
+| PHP | defuse/php-encryption | `Defuse\Crypto` |
+| Ruby | openssl (Ruby) | `openssl` |
+| Ruby | RbNaCl (libsodium) | `rbnacl` |
+
+Chaque bibliothèque importée devient un composant `library` dont le `bom-ref` commence par `import/`, sans version (la version se lit dans les dépendances déclarées), avec un `purl` quand la bibliothèque a un paquet. Chaque import est une occurrence : fichier, ligne, contexte (`code` ou `test`). Un module est couvert quand il est le module du catalogue ou un de ses sous-modules (`nacl` couvre `nacl.public`, pas `naclx`) ; un chemin qui finit par `/` couvre tout ce qui est en dessous.
+
+Un import ne dit pas quel algorithme la bibliothèque sert, ni que le code qui l'importe est appelé.
+
 ### Propriétés propres à Vigie
 
-Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*` sur chaque algorithme :
+Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Elles font partie du format du collecteur : une propriété ne change pas de sens sans changement de version mineure.
 
 | Propriété | Valeur |
 |---|---|
 | `vigie:famille` | `vulnerable` (cassable par l'algorithme de Shor), `post-quantique` (FIPS 203, 204, 205), `hybride`, `faible` (déjà déconseillé), `inconnue` |
 | `vigie:occurrences` | Nombre total de lignes et de certificats où l'algorithme apparaît |
 | `vigie:occurrences:<contexte>` | Le même nombre, pour un contexte du tableau ci-dessus |
+| `vigie:preuve` | Sur une bibliothèque : `import` quand elle vient d'un import du code (absente sur une dépendance déclarée) |
+| `vigie:imports` | Sur une bibliothèque importée : nombre total de lignes qui l'importent |
+| `vigie:imports:<contexte>` | Le même nombre, pour le contexte `code` ou `test` |
+
+Sur un algorithme : `vigie:famille`, `vigie:occurrences` et `vigie:occurrences:<contexte>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
 
 Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont sautés : les dépendances se lisent dans les fichiers de verrouillage. Un fichier de plus de 2 Mo n'est pas lu.
 
 ## Limites
 
-La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne relie pas encore un algorithme à la bibliothèque qui le fournit. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
+La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne relie pas encore un algorithme à la bibliothèque qui le fournit : il dit quelles bibliothèques crypto le code importe, pas ce qu'il en fait. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
 
 Ne sont pas encore lus : `yarn.lock`, `pnpm-lock.yaml`, `pom.xml` sans fichier de verrouillage Gradle, les binaires.
 
