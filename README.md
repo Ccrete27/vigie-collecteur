@@ -15,7 +15,7 @@ Il fonctionne chez l'éditeur, sur sa machine :
 Depuis le dossier du dépôt :
 
 ```
-docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.1 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
+docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.2 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
 ```
 
 Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relisez-le, puis déposez-le dans votre espace Vigie.
@@ -23,7 +23,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.1.1
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.2.0
 vigie-collecteur . --sortie cbom.json
 ```
 
@@ -32,7 +32,7 @@ vigie-collecteur . --sortie cbom.json
 Chaque image publiée est signée avec cosign, sans clé (Sigstore), par le workflow `publier.yml` de ce dépôt :
 
 ```
-cosign verify ghcr.io/ccrete27/vigie-collecteur:0.1 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ccrete27/vigie-collecteur:0.2 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Ce qui est relevé
