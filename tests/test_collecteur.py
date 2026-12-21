@@ -8,7 +8,7 @@ import pathlib
 import tempfile
 import unittest
 
-from vigie_collecteur import algorithmes, certificats, cli, collecte, cyclonedx, manifestes, parcours
+from vigie_collecteur import algorithmes, certificats, cli, collecte, contexte, cyclonedx, manifestes, parcours
 
 DONNEES = pathlib.Path(__file__).parent / "donnees"
 PAQUET = pathlib.Path(cli.__file__).parent
@@ -129,6 +129,76 @@ class Algorithmes(unittest.TestCase):
         self.cas("sha256 = hashlib.sha256()", [])
 
 
+class Contexte(unittest.TestCase):
+    """Où se trouve une occurrence : le contexte le plus fort de la ligne."""
+
+    def releve(self, fichiers):
+        with depot(fichiers) as racine:
+            inventaire = collecte.collecter(racine)
+        return sorted(u for liste in inventaire.usages.values() for u in liste)
+
+    def test_python(self):
+        self.assertEqual(self.releve({"a.py": (
+            "# RSA en commentaire\n"
+            "algo = 'RSA'\n"
+            "rsa.encrypt(m)  # RSA\n"
+            '"""\nmd5 dans une docstring\n"""\n'
+            "h = hashlib.md5('# pas un commentaire')\n"
+            "s = 'chaine # avec dièse' ; t = sha1(x)\n")}), [
+            ("a.py", 1, "commentaire"),
+            ("a.py", 2, "chaine"),
+            ("a.py", 3, "code"),
+            ("a.py", 5, "chaine"),
+            ("a.py", 7, "code"),
+            ("a.py", 8, "code"),
+        ])
+
+    def test_langages_a_accolades(self):
+        self.assertEqual(self.releve({
+            "a.go": "/* RSA\n   encore RSA */ x := rsa.GenerateKey()\ny := `md5\nmd5`\nz := \"a\\\"md5\" // md5\n",
+            "b.rs": "fn f<'a>(x: &'a str) -> &'a str { rsa::sign(x) } // RSA\n",
+            "c.js": "const s = \"// pas un commentaire\"; md5(s)\n",
+        }), [
+            ("a.go", 1, "commentaire"),
+            ("a.go", 2, "code"),
+            ("a.go", 3, "chaine"),
+            ("a.go", 4, "chaine"),
+            ("a.go", 5, "chaine"),
+            ("b.rs", 1, "code"),
+            ("c.js", 1, "code"),
+        ])
+
+    def test_une_chaine_non_fermee_s_arrete_a_la_fin_de_la_ligne(self):
+        self.assertEqual(self.releve({"a.c": "char *s = \"RSA\nmd5(x);\n"}),
+                         [("a.c", 1, "chaine"), ("a.c", 2, "code")])
+
+    def test_configuration_et_tests(self):
+        self.assertEqual(self.releve({
+            "nginx.conf": "# ancien : DHE-RSA\nssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;\n",
+            "tests/test_a.py": "rsa.encrypt(m)\n",
+            "src/b_test.go": "rsa.GenerateKey()\n",
+            "src/c.spec.ts": "md5(x)\n",
+            "src/attestation.py": "rsa.encrypt(m)\n",
+        }), [
+            ("nginx.conf", 1, "commentaire"), ("nginx.conf", 1, "commentaire"),     # DH et RSA
+            ("nginx.conf", 2, "configuration"), ("nginx.conf", 2, "configuration"),  # ECDH et RSA
+            ("src/attestation.py", 1, "code"),
+            ("src/b_test.go", 1, "test"),
+            ("src/c.spec.ts", 1, "test"),
+            ("tests/test_a.py", 1, "test"),
+        ])
+
+    def test_est_un_test(self):
+        for chemin in ("tests/a.py", "pkg/__tests__/x.js", "a/testdata/b.go", "test_x.py", "x_test.go",
+                       "FooTest.java", "FooTests.kt", "x.test.tsx", "user_spec.rb", "Spec/a.cs"):
+            with self.subTest(chemin=chemin):
+                self.assertTrue(contexte.est_un_test(chemin))
+        for chemin in ("src/latest.py", "contest/a.py", "attestation.go", "testament.java", "src/tester.js",
+                       "src/latest_news.py", "bin/test", "src/protest_spec.md", "src/donnees.test.json"):
+            with self.subTest(chemin=chemin):
+                self.assertFalse(contexte.est_un_test(chemin))
+
+
 class Certificats(unittest.TestCase):
     def lire(self, nom, **options):
         return certificats.dans_le_fichier((DONNEES / nom).read_bytes(), **options)
@@ -187,7 +257,8 @@ class Collecte(unittest.TestCase):
             "README.md": "RSA, MD5\n",
         }) as racine:
             inventaire = collecte.collecter(racine)
-        self.assertEqual(dict(inventaire.usages), {"rsa": [("src/tls.go", 3)], "x25519mlkem768": [("src/tls.go", 5)]})
+        self.assertEqual(dict(inventaire.usages), {"rsa": [("src/tls.go", 3, "chaine")],
+                                                   "x25519mlkem768": [("src/tls.go", 5, "code")]})
         self.assertEqual(purls(inventaire.composants), ["pkg:pypi/cryptography@44.0.1"])
         self.assertEqual([f for f, _ in inventaire.certificats], ["certs/serveur.pem"])
         self.assertEqual(inventaire.cles_privees, ["certs/serveur.key"])
@@ -198,7 +269,7 @@ class Collecte(unittest.TestCase):
             os.symlink(os.path.join(ailleurs, "dehors", "secret.py"), os.path.join(racine, "b.py"))
             pathlib.Path(racine, "gros.py").write_text("md5\n" * (parcours.TAILLE_LUE_MAX // 4 + 1))
             inventaire = collecte.collecter(racine)
-        self.assertEqual(dict(inventaire.usages), {"md5": [("a.py", 1)]})
+        self.assertEqual(dict(inventaire.usages), {"md5": [("a.py", 1, "code")]})
         self.assertEqual(inventaire.illisibles, [("gros.py", "trop lourd")])
 
     def test_der_brut_lu_dans_un_cer_jamais_dans_un_key(self):
@@ -206,6 +277,13 @@ class Collecte(unittest.TestCase):
         with depot({"a.cer": der, "b.key": der}) as racine:
             inventaire = collecte.collecter(racine)
         self.assertEqual([f for f, _ in inventaire.certificats], ["a.cer"])
+
+    def test_le_plafond_vaut_par_contexte(self):
+        """Des dizaines de mentions en commentaire ne cachent pas l'usage dans le code."""
+        with depot({"a.py": "# md5\n" * (collecte.PREUVES_MAX + 3) + "hashlib.md5(x)\n"}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertIn(("a.py", collecte.PREUVES_MAX + 4, "code"), inventaire.usages["md5"])
+        self.assertEqual(len(inventaire.usages["md5"]), collecte.PREUVES_MAX + 1)
 
     def test_preuves_plafonnees_total_compte(self):
         with depot({"a.py": "md5\n" * (collecte.PREUVES_MAX + 7)}) as racine:
@@ -250,13 +328,17 @@ class Document(unittest.TestCase):
                                                    "algorithmProperties": {"primitive": "pke",
                                                                            "nistQuantumSecurityLevel": 0}})
         self.assertEqual(rsa["evidence"]["occurrences"],
-                         [{"location": "src/a.py", "line": 1}, {"location": "certs/c.pem"}])
+                         [{"location": "src/a.py", "line": 1, "additionalContext": "code"},
+                          {"location": "certs/c.pem", "additionalContext": "certificat"}])
         self.assertEqual(rsa["properties"], [{"name": "vigie:famille", "value": "vulnerable"},
-                                             {"name": "vigie:occurrences", "value": "2"}])
+                                             {"name": "vigie:occurrences", "value": "2"},
+                                             {"name": "vigie:occurrences:certificat", "value": "1"},
+                                             {"name": "vigie:occurrences:code", "value": "1"}])
         # Le niveau d'un algorithme post-quantique dépend de ses paramètres : il n'est pas inventé.
         self.assertEqual(self.bien("crypto/algorithme/ml-kem")["cryptoProperties"]["algorithmProperties"],
                          {"primitive": "kem"})
-        self.assertEqual(self.bien("crypto/algorithme/sha-1")["evidence"]["occurrences"], [{"location": "certs/c.pem"}])
+        self.assertEqual(self.bien("crypto/algorithme/sha-1")["evidence"]["occurrences"],
+                         [{"location": "certs/c.pem", "additionalContext": "certificat"}])
         cle = self.bien("crypto/cle-publique/1")
         self.assertEqual(cle["name"], "Clé publique RSA")
         self.assertEqual(cle["cryptoProperties"]["relatedCryptoMaterialProperties"],
