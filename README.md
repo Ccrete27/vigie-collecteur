@@ -15,7 +15,7 @@ Il fonctionne chez l'éditeur, sur sa machine :
 Depuis le dossier du dépôt :
 
 ```
-docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.2 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
+docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.3 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
 ```
 
 Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relisez-le, puis déposez-le dans votre espace Vigie.
@@ -23,7 +23,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.2.0
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.3.0
 vigie-collecteur . --sortie cbom.json
 ```
 
@@ -32,7 +32,7 @@ vigie-collecteur . --sortie cbom.json
 Chaque image publiée est signée avec cosign, sans clé (Sigstore), par le workflow `publier.yml` de ce dépôt :
 
 ```
-cosign verify ghcr.io/ccrete27/vigie-collecteur:0.2 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ccrete27/vigie-collecteur:0.3 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Ce qui est relevé
@@ -106,6 +106,14 @@ Chaque bibliothèque importée devient un composant `library` dont le `bom-ref` 
 
 Un import ne dit pas quel algorithme la bibliothèque sert, ni que le code qui l'importe est appelé.
 
+### Algorithmes rattachés à leur bibliothèque
+
+Un import lie des noms : `from cryptography.hazmat.primitives.asymmetric import rsa` lie `rsa`, `import "crypto/mlkem"` lie `mlkem`, `import java.security.KeyPairGenerator;` lie `KeyPairGenerator`. Quand un algorithme est nommé sur une ligne qui appelle l'un de ces noms (le nom suivi de `.`, `::`, `\` ou `(`, hors chaîne et hors commentaire), il est rattaché à la bibliothèque : `rsa.generate_private_key(`, `mlkem.GenerateKey768(`, `KeyPairGenerator.getInstance("RSA")`.
+
+Dans le CBOM, la bibliothèque importée fournit l'algorithme : `dependencies` porte `{"ref": "import/<clé>", "provides": ["crypto/algorithme/<algorithme>"]}`, et l'algorithme porte `vigie:appels:<clé>`, le nombre de lignes.
+
+Les noms liés : Python (`import`, `from … import`, avec `as`), Go (chemin ou alias), JavaScript et TypeScript (`require`, `import` par défaut, `* as`, `{ … }`), Rust (`use`, listes `{ … }`, `as`, et la racine du paquet), Java (une classe importée, pas `.*`), PHP (`use`, `as`), Ruby (`OpenSSL`, `RbNaCl`). En C et C++, un `#include` ne lie aucun nom : rien n'est rattaché. Une ligne d'import n'est pas un appel ; un algorithme seulement nommé dans un commentaire n'est pas rattaché.
+
 ### Configuration TLS livrée
 
 Les fichiers lus : extensions `.conf`, `.cnf` et `.security`, `nginx.conf`, `httpd.conf`, `ssl.conf`, `openssl.cnf`, `java.security`, et les fichiers sans extension des dossiers `sites-available`, `sites-enabled`, `conf.d`, `nginx`, `apache2`, `httpd`.
@@ -133,6 +141,7 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 | `vigie:preuve` | Sur une bibliothèque : `import` quand elle vient d'un import du code (absente sur une dépendance déclarée) |
 | `vigie:imports` | Sur une bibliothèque importée : nombre total de lignes qui l'importent |
 | `vigie:imports:<contexte>` | Le même nombre, pour le contexte `code` ou `test` |
+| `vigie:appels:<clé>` | Sur un algorithme : nombre de lignes qui l'appellent à travers la bibliothèque importée `<clé>` |
 | `vigie:preuve` | Sur une configuration TLS : `configuration` |
 | `vigie:tls:source` | `nginx`, `apache`, `openssl` ou `java` |
 | `vigie:tls:versions` | Versions activées par le fichier, sous leur nom OpenSSL, séparées par des virgules : `SSLv2`, `SSLv3`, `TLSv1`, `TLSv1.1`, `TLSv1.2`, `TLSv1.3` |
@@ -141,13 +150,13 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 | `vigie:tls:groupes` | Groupes d'échange de clés, tels qu'écrits (`X25519MLKEM768`, `prime256v1`…) |
 | `vigie:tls:exclus` | Suites ou algorithmes retirés (`!RC4`, `jdk.tls.disabledAlgorithms`…), sans leur signe |
 
-Sur un algorithme : `vigie:famille`, `vigie:occurrences` et `vigie:occurrences:<contexte>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Sur une configuration TLS : `vigie:preuve` et les `vigie:tls:*` qui ont une valeur. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
+Sur un algorithme : `vigie:famille`, `vigie:occurrences`, `vigie:occurrences:<contexte>` et `vigie:appels:<clé>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Sur une configuration TLS : `vigie:preuve` et les `vigie:tls:*` qui ont une valeur. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
 
 Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont sautés : les dépendances se lisent dans les fichiers de verrouillage. Un fichier de plus de 2 Mo n'est pas lu.
 
 ## Limites
 
-La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne relie pas encore un algorithme à la bibliothèque qui le fournit : il dit quelles bibliothèques crypto le code importe, pas ce qu'il en fait. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
+La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne rattache un algorithme à sa bibliothèque que sur la ligne même de l'appel (voir plus haut) : un appel indirect, à travers une variable, une fonction ou un autre fichier, n'est pas suivi. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
 
 Ne sont pas encore lus : `yarn.lock`, `pnpm-lock.yaml`, `pom.xml` sans fichier de verrouillage Gradle, les binaires.
 

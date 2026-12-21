@@ -16,6 +16,9 @@ def resume(inventaire):
     lignes = [f"Dépendances : {len(inventaire.composants)}"]
     importees = [f"{imports.PAR_CLE[cle].nom} ({inventaire.imports_totaux[cle]})" for cle in sorted(inventaire.imports)]
     lignes.append(f"Bibliothèques crypto importées : {', '.join(importees) if importees else 'aucune'}")
+    appels = [f"{algorithmes.PAR_CLE[a].nom} par {imports.PAR_CLE[b].nom} ({n})"
+              for (a, b), n in sorted(inventaire.appels.items()) if a in algorithmes.PAR_CLE]
+    lignes.append(f"Algorithmes appelés à travers une bibliothèque : {', '.join(appels) if appels else 'aucun'}")
     for famille, titre in ((algorithmes.VULNERABLE, "Vulnérables à un ordinateur quantique"),
                            (algorithmes.HYBRIDE, "Échange hybride"),
                            (algorithmes.POST_QUANTIQUE, "Post-quantiques"),
