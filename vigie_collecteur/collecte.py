@@ -3,25 +3,27 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from . import algorithmes, certificats, manifestes, parcours
+from . import algorithmes, certificats, contexte, manifestes, parcours
 
-PREUVES_MAX = 50   # emplacements gardés par algorithme ; le total est compté à part
+PREUVES_MAX = 50   # emplacements gardés par algorithme et par contexte ; le total est compté à part
 
 
 @dataclass
 class Inventaire:
     composants: list = field(default_factory=list)
-    usages: dict = field(default_factory=lambda: defaultdict(list))     # clé → [(fichier, ligne)]
+    usages: dict = field(default_factory=lambda: defaultdict(list))     # clé → [(fichier, ligne, contexte)]
     totaux: dict = field(default_factory=lambda: defaultdict(int))      # clé → nombre de lignes
+    par_contexte: dict = field(default_factory=lambda: defaultdict(int))  # (clé, contexte) → nombre de lignes
     certificats: list = field(default_factory=list)                     # [(fichier, infos)]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
     illisibles: list = field(default_factory=list)                      # [(fichier, raison)]
 
 
-def _noter(inventaire, cle, fichier, ligne):
+def _noter(inventaire, cle, fichier, ligne, ou):
     inventaire.totaux[cle] += 1
-    if len(inventaire.usages[cle]) < PREUVES_MAX:
-        inventaire.usages[cle].append((fichier, ligne))
+    inventaire.par_contexte[(cle, ou)] += 1
+    if inventaire.par_contexte[(cle, ou)] <= PREUVES_MAX:
+        inventaire.usages[cle].append((fichier, ligne, ou))
 
 
 def collecter(racine):
@@ -56,8 +58,27 @@ def collecter(racine):
             if texte is None:
                 inventaire.illisibles.append((relatif, "trop lourd"))
                 continue
-            for numero, ligne in enumerate(texte.splitlines(), 1):
-                for cle in algorithmes.dans_la_ligne(ligne):
-                    _noter(inventaire, cle, relatif, numero)
+            _lire_le_code(inventaire, relatif, extension, texte)
     inventaire.composants = sorted(composants)
     return inventaire
+
+
+def _lire_le_code(inventaire, relatif, extension, texte):
+    test = contexte.est_un_test(relatif)
+    hors_chaine = contexte.hors_chaine(extension)
+    lignes = texte.splitlines()
+    masques = None
+    for numero, ligne in enumerate(lignes, 1):
+        trouvees = algorithmes.positions_dans_la_ligne(ligne)
+        if not trouvees:
+            continue
+        if masques is None:
+            masques = contexte.masques("\n".join(lignes), extension)
+        masque = masques[numero - 1]
+        for cle, positions in trouvees.items():
+            if test:
+                ou = contexte.TEST
+            else:
+                ou = max((contexte.selon_masque(masque, p, hors_chaine) for p in positions),
+                         key=contexte.FORCE.get)
+            _noter(inventaire, cle, relatif, numero, ou)

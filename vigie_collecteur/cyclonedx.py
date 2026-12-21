@@ -30,7 +30,7 @@ def _bibliotheques(composants):
     return sortie
 
 
-def _algorithme(cle, emplacements, total, oid_inconnu=""):
+def _algorithme(cle, emplacements, total, par_contexte, oid_inconnu=""):
     if cle in algorithmes.PAR_CLE:
         a = algorithmes.PAR_CLE[cle]
         nom, primitive, famille, oid, niveau = a.nom, a.primitive, a.famille, a.oid, a.niveau_quantique
@@ -43,23 +43,30 @@ def _algorithme(cle, emplacements, total, oid_inconnu=""):
     if oid:
         crypto["oid"] = oid
     occurrences = []
-    for fichier, ligne in emplacements:
+    for fichier, ligne, ou in emplacements:
         occurrence = {"location": fichier}
         if ligne:
             occurrence["line"] = ligne
+        if ou:
+            occurrence["additionalContext"] = ou
         occurrences.append(occurrence)
     return {
         "type": "cryptographic-asset", "bom-ref": _ref_algorithme(cle), "name": nom,
         "cryptoProperties": crypto,
         "evidence": {"occurrences": occurrences},
         "properties": [{"name": "vigie:famille", "value": famille},
-                       {"name": "vigie:occurrences", "value": str(total)}],
+                       {"name": "vigie:occurrences", "value": str(total)},
+                       *({"name": f"vigie:occurrences:{ou}", "value": str(n)}
+                         for ou, n in sorted(par_contexte.items()))],
     }
 
 
 def document(inventaire, produit="", version_produit="", horodatage="", numero_serie=""):
     usages = {cle: list(v) for cle, v in inventaire.usages.items()}
     totaux = dict(inventaire.totaux)
+    par_contexte = defaultdict(dict)
+    for (cle, ou), n in inventaire.par_contexte.items():
+        par_contexte[cle][ou] = n
     materiaux, certificats = [], []
     for n, (fichier, infos) in enumerate(inventaire.certificats, 1):
         cle, parametre = algorithmes.selon_oid(infos["cle"])
@@ -72,8 +79,9 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
         if faible:
             refs_signature.append(faible)
         for k in {cle, *refs_signature}:
-            usages.setdefault(k, []).append((fichier, 0))
+            usages.setdefault(k, []).append((fichier, 0, "certificat"))
             totaux[k] = totaux.get(k, 0) + 1
+            par_contexte[k]["certificat"] = par_contexte[k].get("certificat", 0) + 1
         nom_cle = parametre or algorithmes.COURBES.get(infos["parametre"]) or ""
         materiau = {
             "type": "cryptographic-asset", "bom-ref": f"crypto/cle-publique/{n}",
@@ -95,7 +103,8 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
                 "subjectPublicKeyRef": f"crypto/cle-publique/{n}"}},
             "evidence": {"occurrences": [{"location": fichier}]},
         })
-    biens = [_algorithme(cle, usages[cle], totaux[cle], oid_inconnu=cle[4:] if cle.startswith("oid-") else "")
+    biens = [_algorithme(cle, usages[cle], totaux[cle], par_contexte[cle],
+                         oid_inconnu=cle[4:] if cle.startswith("oid-") else "")
              for cle in sorted(usages)]
     produit_element = {"type": "application", "bom-ref": "produit", "name": produit or "produit"}
     if version_produit:

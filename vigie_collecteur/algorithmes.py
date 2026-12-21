@@ -111,3 +111,13 @@ MOTIFS = tuple((a.cle, re.compile("|".join(a.motifs))) for a in CATALOGUE if a.m
 def dans_la_ligne(ligne):
     """Les clés du catalogue que nomme une ligne de code."""
     return [cle for cle, motif in MOTIFS if motif.search(ligne)]
+
+
+def positions_dans_la_ligne(ligne):
+    """Pour chaque clé que nomme la ligne, les positions où elle apparaît."""
+    trouvees = {}
+    for cle, motif in MOTIFS:
+        positions = [m.start() for m in motif.finditer(ligne)]
+        if positions:
+            trouvees[cle] = positions
+    return trouvees

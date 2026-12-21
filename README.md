@@ -43,11 +43,34 @@ cosign verify ghcr.io/ccrete27/vigie-collecteur:0.1 --certificate-identity-regex
 | Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, X25519MLKEM768, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
 | Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature |
 
+Chaque occurrence d'algorithme porte son contexte (`additionalContext` de l'occurrence) :
+
+| Contexte | Sens |
+|---|---|
+| `code` | Hors commentaire et hors chaîne de caractères, dans un fichier source. Ne prouve pas que ce code est exécuté. |
+| `chaine` | Dans une chaîne de caractères (un nom passé à une API, un message, un import en Go…). |
+| `commentaire` | Dans un commentaire. |
+| `configuration` | Dans un fichier de configuration (`.conf`, `.cnf`, `.properties`), hors commentaire. |
+| `test` | Dans un fichier de test (dossier `test`, `tests`, `spec`, `testdata`… ou nom comme `test_x.py`, `x_test.go`, `x.spec.ts`). |
+| `certificat` | Dans un certificat lu par le collecteur. |
+
+L'analyse est lexicale, langage par langage : rien n'est compilé ni exécuté. Quand un même algorithme apparaît plusieurs fois sur une ligne, le contexte retenu est le plus fort (`code` et `configuration`, puis `chaine`, puis `commentaire`). Au plus 50 emplacements sont gardés par algorithme et par contexte ; les totaux sont complets.
+
+### Propriétés propres à Vigie
+
+Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*` sur chaque algorithme :
+
+| Propriété | Valeur |
+|---|---|
+| `vigie:famille` | `vulnerable` (cassable par l'algorithme de Shor), `post-quantique` (FIPS 203, 204, 205), `hybride`, `faible` (déjà déconseillé), `inconnue` |
+| `vigie:occurrences` | Nombre total de lignes et de certificats où l'algorithme apparaît |
+| `vigie:occurrences:<contexte>` | Le même nombre, pour un contexte du tableau ci-dessus |
+
 Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont sautés : les dépendances se lisent dans les fichiers de verrouillage. Un fichier de plus de 2 Mo n'est pas lu.
 
 ## Limites
 
-La recherche d'algorithmes repose sur des motifs. Elle trouve aussi les mentions dans les commentaires et les tests, et elle ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
+La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne relie pas encore un algorithme à la bibliothèque qui le fournit. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
 
 Ne sont pas encore lus : `yarn.lock`, `pnpm-lock.yaml`, `pom.xml` sans fichier de verrouillage Gradle, les binaires.
 
