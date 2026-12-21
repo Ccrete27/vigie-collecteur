@@ -113,6 +113,10 @@ def _fermer_bornes(reglage, bornes):
         reglage._ajouter(reglage.versions_refusees, VERSIONS[i_haut + 1:])
 
 
+# Une instruction nginx finit par « ; » ; « { » et « } » ferment l'en-tête d'un bloc.
+_FIN_NGINX = re.compile(r"([;{}])")
+
+
 def _nginx(lignes, fichier):
     reglage, bornes = Reglage(NGINX, fichier), {}
     instruction, debut = "", 0
@@ -121,12 +125,11 @@ def _nginx(lignes, fichier):
         while reste:
             if not instruction.strip():
                 debut = numero
-            avant, point_virgule, reste = reste.partition(";")
+            avant, fin, reste = [*_FIN_NGINX.split(reste, 1), "", ""][:3]
             instruction += " " + avant
-            if not point_virgule:
+            if not fin:
                 break
-            mots = instruction.split(None, 1)
-            instruction = ""
+            mots, instruction = instruction.split(None, 1), ""
             if len(mots) < 2:
                 continue
             nom, valeur = mots[0].lower(), mots[1]

@@ -529,6 +529,15 @@ class Tls(unittest.TestCase):
         r = self.un("conf.d/site", "ssl_protocols\n   TLSv1.3;\nssl_ecdh_curve auto;\nssl_conf_command MinProtocol TLSv1.2;\n")
         self.assertEqual((r.versions, r.lignes, r.groupes), (["TLSv1.3", "TLSv1.2"], [1, 3, 4], []))
 
+    def test_nginx_apres_un_bloc_ou_son_ouverture(self):
+        """Une instruction qui suit « { » ou « } » sans « ; » entre les deux reste lue (0.3.1)."""
+        r = self.un("site.conf", "server {\n  ssl_protocols TLSv1 TLSv1.3;\n  location / { proxy_pass http://a; }\n"
+                                 "  ssl_ciphers AES128-SHA;\n  location /b {\n  }\n  ssl_ecdh_curve X25519;\n}\n")
+        self.assertEqual((r.versions, r.suites, r.groupes, r.lignes),
+                         (["TLSv1", "TLSv1.3"], ["AES128-SHA"], ["X25519"], [2, 4, 7]))
+        r = self.un("a.conf", "server { ssl_protocols TLSv1.2; }\n")
+        self.assertEqual((r.versions, r.lignes), (["TLSv1.2"], [1]))
+
     def test_apache(self):
         r = self.un("apache/site.conf", APACHE)
         self.assertEqual((r.source, r.lignes), ("apache", [2, 3, 4, 5]))
