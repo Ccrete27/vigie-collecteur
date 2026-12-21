@@ -8,7 +8,7 @@ import pathlib
 import tempfile
 import unittest
 
-from vigie_collecteur import algorithmes, certificats, cli, collecte, contexte, cyclonedx, manifestes, parcours
+from vigie_collecteur import algorithmes, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes, parcours
 
 DONNEES = pathlib.Path(__file__).parent / "donnees"
 PAQUET = pathlib.Path(cli.__file__).parent
@@ -199,6 +199,133 @@ class Contexte(unittest.TestCase):
                 self.assertFalse(contexte.est_un_test(chemin))
 
 
+class Imports(unittest.TestCase):
+    """Les bibliothèques crypto que le code importe, langage par langage."""
+
+    def cles(self, lignes, extension):
+        return [cle for cle, _, _ in imports.dans_le_texte(lignes.splitlines(), extension)]
+
+    def test_python(self):
+        self.assertEqual(self.cles(
+            "from cryptography.hazmat.primitives import hashes\n"
+            "import os, ssl\n"
+            "import nacl.public as p\n"
+            "from Cryptodome.Cipher import AES\n"
+            "import OpenSSL\n"
+            "import oqs\n"
+            "import naclx\n"
+            "import cryptographie\n"
+            "x = 1  # import ssl\n", ".py"),
+            ["python-cryptography", "python-ssl", "pynacl", "pycryptodome", "pyopenssl", "liboqs-python"])
+
+    def test_javascript_et_typescript(self):
+        self.assertEqual(self.cles(
+            "import { ml_kem768 } from '@noble/post-quantum/ml-kem';\n"
+            "import * as c from \"@noble/curves/ed25519\";\n"
+            "const crypto = require('node:crypto');\n"
+            "const tls = require(\"tls\");\n"
+            "import 'crypto-js';\n"
+            "const forge = await import('node-forge');\n"
+            "import nacl from 'tweetnacl'; import s from 'libsodium-wrappers';\n"
+            "import { jwtVerify } from 'jose';\n"
+            "import x from 'cryptographie'; import y from 'crypto/x';\n"
+            "monobjet.require('crypto');\n", ".ts"),
+            ["noble-post-quantum", "noble-curves", "node-crypto", "node-crypto", "crypto-js", "node-forge",
+             "tweetnacl", "libsodium-js", "jose", "node-crypto"])
+
+    def test_go_import_seul_et_bloc(self):
+        trouves = imports.dans_le_texte((
+            "package m\n"
+            "import \"crypto\"\n"
+            "import (\n"
+            "\t\"fmt\"\n"
+            "\tx \"golang.org/x/crypto/ssh\"\n"
+            "\t\"crypto/mlkem\"\n"
+            "\t\"github.com/cloudflare/circl/kem/hybrid\"\n"
+            ")\n"
+            "import \"cryptox\"\n"
+            "var noms = []string{\n"
+            "\t\"crypto/rand\",\n"
+            "}\n").splitlines(), ".go")
+        self.assertEqual(trouves, [("go-crypto", 2, (2, 0)), ("go-x-crypto", 5, (3, 0)), ("go-crypto", 6, (3, 0)),
+                                   ("circl", 7, (3, 0))])
+
+    def test_rust(self):
+        self.assertEqual(self.cles(
+            "use ring::aead;\n"
+            "pub use rustls::ClientConfig;\n"
+            "pub(crate) use ::aws_lc_rs::kem;\n"
+            "extern crate openssl;\n"
+            "use sodiumoxide::crypto::box_;\n"
+            "use oqs::kem;\n"
+            "use crate::ring;\n"
+            "use ringx::a;\n", ".rs"),
+            ["ring", "rustls", "aws-lc-rs", "rust-openssl", "sodiumoxide", "rust-oqs"])
+
+    def test_java_et_kotlin(self):
+        self.assertEqual(self.cles(
+            "import javax.crypto.Cipher;\n"
+            "import static java.security.KeyPairGenerator.getInstance;\n"
+            "import javax.net.ssl.SSLContext\n"
+            "import org.bouncycastle.pqc.crypto.mlkem.MLKEMParameters;\n"
+            "import java.securityx.A;\n", ".kt"),
+            ["java-jca", "java-jca", "java-jca", "bouncy-castle"])
+
+    def test_c_et_cpp(self):
+        self.assertEqual(self.cles(
+            "#include <openssl/evp.h>\n"
+            "#  include \"sodium.h\"\n"
+            "#include <mbedtls/ssl.h>\n"
+            "#include <psa/crypto.h>\n"
+            "#include <botan/pubkey.h>\n"
+            "#include <wolfssl/ssl.h>\n"
+            "#include <gnutls/gnutls.h>\n"
+            "#include <oqs/oqs.h>\n"
+            "#import <sodium/crypto_box.h>\n"
+            "#include <stdio.h>\n"
+            "#include <sodium.hpp>\n", ".cpp"),
+            ["openssl", "libsodium", "mbedtls", "mbedtls", "botan", "wolfssl", "gnutls", "liboqs", "libsodium"])
+
+    def test_php_et_ruby(self):
+        self.assertEqual(self.cles(
+            "use phpseclib3\\Crypt\\RSA;\n"
+            "use \\ParagonIE\\Halite\\KeyFactory;\n"
+            "use function Defuse\\Crypto\\Crypto;\n"
+            "use App\\Crypto;\n", ".php"), ["phpseclib", "halite", "defuse-php-encryption"])
+        self.assertEqual(self.cles("require 'openssl'\nrequire(\"rbnacl\")\nrequire 'openssl_x'\n", ".rb"),
+                         ["ruby-openssl", "rbnacl"])
+
+    def test_extension_sans_langage(self):
+        self.assertEqual(self.cles("import ssl\n", ".conf"), [])
+
+    def test_chaque_bibliotheque_a_un_module_et_une_cle_unique(self):
+        self.assertEqual(len(imports.PAR_CLE), len(imports.CATALOGUE))
+        for b in imports.CATALOGUE:
+            with self.subTest(cle=b.cle):
+                self.assertTrue(b.modules)
+                self.assertTrue(not b.purl or b.purl.startswith("pkg:"))
+
+    def test_contexte_d_un_import(self):
+        with depot({
+            "a.py": "import ssl\n# import nacl\ns = \"\"\"\nimport oqs\n\"\"\"\n",
+            "b.go": "/*\nimport \"crypto/tls\"\n*/\nimport (\n\t\"crypto/rand\"\n)\n",
+            "tests/t.py": "from cryptography import x\n",
+            "c.js": "const s = \"require('crypto')\";\n",
+        }) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.imports), {
+            "python-ssl": [("a.py", 1, "code")],
+            "go-crypto": [("b.go", 5, "code")],
+            "python-cryptography": [("tests/t.py", 1, "test")],
+        })
+
+    def test_preuves_plafonnees_total_compte(self):
+        with depot({"a.py": "import ssl\n" * (collecte.PREUVES_MAX + 3)}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(len(inventaire.imports["python-ssl"]), collecte.PREUVES_MAX)
+        self.assertEqual(inventaire.imports_totaux["python-ssl"], collecte.PREUVES_MAX + 3)
+
+
 class Certificats(unittest.TestCase):
     def lire(self, nom, **options):
         return certificats.dans_le_fichier((DONNEES / nom).read_bytes(), **options)
@@ -302,6 +429,8 @@ class Document(unittest.TestCase):
     def setUp(self):
         self.racine = depot({
             "src/a.py": "KEY = 'jeton-tres-secret'; rsa.encrypt(KEY)  # RSA\nk = mlkem.generate()\n",
+            "src/b.go": "package b\n\nimport (\n\t\"crypto/tls\"\n\t\"golang.org/x/crypto/ssh\"\n)\n",
+            "src/b_test.go": "package b\n\nimport \"crypto/tls\"\n",
             "go.mod": "module m\ngo 1.24\n",
             "certs/c.pem": (DONNEES / "rsa1024-sha1.pem").read_bytes(),
             "certs/ec.pem": (DONNEES / "ec-p256.pem").read_bytes(),
@@ -323,6 +452,15 @@ class Document(unittest.TestCase):
         self.assertEqual(self.cbom["metadata"]["component"], {"type": "application", "bom-ref": "produit",
                                                               "name": "Produit", "version": "2.1"})
         self.assertEqual(self.bien("pkg:golang/stdlib@1.24")["evidence"], {"occurrences": [{"location": "go.mod"}]})
+        self.assertEqual(self.bien("import/go-crypto"), {
+            "type": "library", "bom-ref": "import/go-crypto", "name": "Bibliothèque standard de Go (crypto)",
+            "evidence": {"occurrences": [{"location": "src/b.go", "line": 4, "additionalContext": "code"},
+                                         {"location": "src/b_test.go", "line": 3, "additionalContext": "test"}]},
+            "properties": [{"name": "vigie:preuve", "value": "import"},
+                           {"name": "vigie:imports", "value": "2"},
+                           {"name": "vigie:imports:code", "value": "1"},
+                           {"name": "vigie:imports:test", "value": "1"}]})
+        self.assertEqual(self.bien("import/go-x-crypto")["purl"], "pkg:golang/golang.org/x/crypto")
         rsa = self.bien("crypto/algorithme/rsa")
         self.assertEqual(rsa["cryptoProperties"], {"assetType": "algorithm", "oid": "1.2.840.113549.1.1.1",
                                                    "algorithmProperties": {"primitive": "pke",
@@ -368,7 +506,7 @@ class Document(unittest.TestCase):
 
 class LigneDeCommande(unittest.TestCase):
     def test_ecrit_le_fichier_et_resume(self):
-        with depot({"a.go": "x := mlkem.GenerateKey768()\ny := md5.Sum(b)\n",
+        with depot({"a.go": "import \"crypto/mlkem\"\nx := mlkem.GenerateKey768()\ny := md5.Sum(b)\n",
                     "k.pem": b"-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n"}) as racine:
             sortie = os.path.join(racine, "..", os.path.basename(racine) + ".cbom.json")
             erreurs = io.StringIO()
@@ -379,10 +517,15 @@ class LigneDeCommande(unittest.TestCase):
         self.assertEqual(cbom["metadata"]["component"]["name"], "P")
         self.assertRegex(cbom["metadata"]["timestamp"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         resume = erreurs.getvalue()
-        self.assertIn("Post-quantiques : ML-KEM (1)", resume)
+        self.assertIn("Post-quantiques : ML-KEM (2)", resume)
+        self.assertIn("Bibliothèques crypto importées : Bibliothèque standard de Go (crypto) (1)", resume)
         self.assertIn("Déjà faibles : MD5 (1)", resume)
         self.assertIn("Vulnérables à un ordinateur quantique : aucun", resume)
         self.assertIn("clé privée dans le dépôt : k.pem", resume)
+
+
+    def test_resume_sans_import(self):
+        self.assertIn("Bibliothèques crypto importées : aucune", cli.resume(collecte.Inventaire()))
 
 
 class SansReseau(unittest.TestCase):

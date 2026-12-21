@@ -9,11 +9,13 @@ import os
 import sys
 from datetime import UTC, datetime
 
-from . import __version__, algorithmes, collecte, cyclonedx
+from . import __version__, algorithmes, collecte, cyclonedx, imports
 
 
 def resume(inventaire):
     lignes = [f"Dépendances : {len(inventaire.composants)}"]
+    importees = [f"{imports.PAR_CLE[cle].nom} ({inventaire.imports_totaux[cle]})" for cle in sorted(inventaire.imports)]
+    lignes.append(f"Bibliothèques crypto importées : {', '.join(importees) if importees else 'aucune'}")
     for famille, titre in ((algorithmes.VULNERABLE, "Vulnérables à un ordinateur quantique"),
                            (algorithmes.HYBRIDE, "Échange hybride"),
                            (algorithmes.POST_QUANTIQUE, "Post-quantiques"),
