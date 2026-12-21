@@ -1,9 +1,10 @@
-"""Le relevé d'un dépôt : dépendances, bibliothèques crypto importées, usages d'algorithmes, certificats."""
+"""Le relevé d'un dépôt : dépendances, bibliothèques crypto importées, usages d'algorithmes, certificats,
+configuration TLS livrée."""
 import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from . import algorithmes, certificats, contexte, imports, manifestes, parcours
+from . import algorithmes, certificats, contexte, imports, manifestes, parcours, tls
 
 PREUVES_MAX = 50   # emplacements gardés par algorithme et par contexte ; le total est compté à part
 
@@ -18,6 +19,7 @@ class Inventaire:
     imports_totaux: dict = field(default_factory=lambda: defaultdict(int))
     imports_par_contexte: dict = field(default_factory=lambda: defaultdict(int))
     certificats: list = field(default_factory=list)                     # [(fichier, infos)]
+    tls: list = field(default_factory=list)                             # [tls.Reglage]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
     illisibles: list = field(default_factory=list)                      # [(fichier, raison)]
 
@@ -63,12 +65,15 @@ def collecter(racine):
                 inventaire.illisibles.append((relatif, f"{illisibles} certificat(s) illisible(s)"))
             if cle_privee:
                 inventaire.cles_privees.append(relatif)
-        elif extension in algorithmes.EXTENSIONS_LUES:
+        elif extension in algorithmes.EXTENSIONS_LUES or tls.candidat(relatif):
             texte = parcours.lire(racine, relatif)
             if texte is None:
                 inventaire.illisibles.append((relatif, "trop lourd"))
                 continue
-            _lire_le_code(inventaire, relatif, extension, texte)
+            if tls.candidat(relatif):
+                inventaire.tls.extend(tls.dans_le_fichier(relatif, texte))
+            if extension in algorithmes.EXTENSIONS_LUES:
+                _lire_le_code(inventaire, relatif, extension, texte)
     inventaire.composants = sorted(composants)
     return inventaire
 

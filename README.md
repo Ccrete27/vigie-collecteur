@@ -1,6 +1,6 @@
 # Collecteur Vigie
 
-Le collecteur dresse l'inventaire cryptographique d'un dépôt de code : les dépendances, les algorithmes que le code nomme et les certificats présents. Il produit un CBOM au format CycloneDX 1.6. L'éditeur relit ce fichier, puis le dépose dans son espace Vigie.
+Le collecteur dresse l'inventaire cryptographique d'un dépôt de code : les dépendances, les bibliothèques crypto importées, les algorithmes que le code nomme, les certificats présents et la configuration TLS livrée. Il produit un CBOM au format CycloneDX 1.6. L'éditeur relit ce fichier, puis le dépose dans son espace Vigie.
 
 Il fonctionne chez l'éditeur, sur sa machine :
 
@@ -43,6 +43,7 @@ cosign verify ghcr.io/ccrete27/vigie-collecteur:0.2 --certificate-identity-regex
 | Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), PHP, Ruby |
 | Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, X25519MLKEM768, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
 | Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature |
+| Configuration TLS livrée | nginx, Apache, `openssl.cnf`, `java.security` : versions de TLS, suites de chiffrement, groupes d'échange de clés (voir plus bas) |
 
 Chaque occurrence d'algorithme porte son contexte (`additionalContext` de l'occurrence) :
 
@@ -105,6 +106,21 @@ Chaque bibliothèque importée devient un composant `library` dont le `bom-ref` 
 
 Un import ne dit pas quel algorithme la bibliothèque sert, ni que le code qui l'importe est appelé.
 
+### Configuration TLS livrée
+
+Les fichiers lus : extensions `.conf`, `.cnf` et `.security`, `nginx.conf`, `httpd.conf`, `ssl.conf`, `openssl.cnf`, `java.security`, et les fichiers sans extension des dossiers `sites-available`, `sites-enabled`, `conf.d`, `nginx`, `apache2`, `httpd`.
+
+| Source | Directives lues |
+|---|---|
+| nginx | `ssl_protocols`, `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_conf_command` (`MinProtocol`, `MaxProtocol`, `CipherString`, `Ciphersuites`, `Groups`, `Curves`) |
+| Apache | `SSLProtocol`, `SSLCipherSuite`, `SSLOpenSSLConfCmd` (mêmes commandes) |
+| OpenSSL | `MinProtocol`, `MaxProtocol`, `CipherString`, `Ciphersuites`, `Groups`, `Curves` |
+| Java | `jdk.tls.disabledAlgorithms`, `jdk.tls.namedGroups` |
+
+Chaque source d'un fichier donne un bien `cryptographic-asset` de type `protocol` (`protocolProperties.type` = `tls`) : ses suites dans `cipherSuites`, et dans `cryptoRefArray` les algorithmes du document que nomment ses groupes (X25519MLKEM768, X25519…). Chaque directive lue est une occurrence, avec sa ligne et le contexte `configuration`. Plusieurs blocs `server` d'un même fichier sont réunis.
+
+Rien n'est déduit des valeurs par défaut d'un logiciel. Une version est dite activée si le fichier l'écrit, ou la place au-dessus de `MinProtocol` (et sous `MaxProtocol`) ; refusée si le fichier la retire ou la place hors de ces bornes. `SSLProtocol all` est noté tel quel (`vigie:tls:toutes-versions`) : toutes les versions que la bibliothèque connaît, sauf celles retirées. Quand une seule version est activée, elle va aussi dans `protocolProperties.version` (`1.3`).
+
 ### Propriétés propres à Vigie
 
 Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Elles font partie du format du collecteur : une propriété ne change pas de sens sans changement de version mineure.
@@ -117,8 +133,15 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 | `vigie:preuve` | Sur une bibliothèque : `import` quand elle vient d'un import du code (absente sur une dépendance déclarée) |
 | `vigie:imports` | Sur une bibliothèque importée : nombre total de lignes qui l'importent |
 | `vigie:imports:<contexte>` | Le même nombre, pour le contexte `code` ou `test` |
+| `vigie:preuve` | Sur une configuration TLS : `configuration` |
+| `vigie:tls:source` | `nginx`, `apache`, `openssl` ou `java` |
+| `vigie:tls:versions` | Versions activées par le fichier, sous leur nom OpenSSL, séparées par des virgules : `SSLv2`, `SSLv3`, `TLSv1`, `TLSv1.1`, `TLSv1.2`, `TLSv1.3` |
+| `vigie:tls:versions-refusees` | Versions que le fichier retire, même notation |
+| `vigie:tls:toutes-versions` | `oui` quand Apache écrit `SSLProtocol all` |
+| `vigie:tls:groupes` | Groupes d'échange de clés, tels qu'écrits (`X25519MLKEM768`, `prime256v1`…) |
+| `vigie:tls:exclus` | Suites ou algorithmes retirés (`!RC4`, `jdk.tls.disabledAlgorithms`…), sans leur signe |
 
-Sur un algorithme : `vigie:famille`, `vigie:occurrences` et `vigie:occurrences:<contexte>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
+Sur un algorithme : `vigie:famille`, `vigie:occurrences` et `vigie:occurrences:<contexte>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Sur une configuration TLS : `vigie:preuve` et les `vigie:tls:*` qui ont une valeur. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
 
 Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont sautés : les dépendances se lisent dans les fichiers de verrouillage. Un fichier de plus de 2 Mo n'est pas lu.
 

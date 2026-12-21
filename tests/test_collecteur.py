@@ -8,7 +8,8 @@ import pathlib
 import tempfile
 import unittest
 
-from vigie_collecteur import algorithmes, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes, parcours
+from vigie_collecteur import (algorithmes, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes, parcours,
+                              tls)
 
 DONNEES = pathlib.Path(__file__).parent / "donnees"
 PAQUET = pathlib.Path(cli.__file__).parent
@@ -373,6 +374,113 @@ class Certificats(unittest.TestCase):
         self.assertEqual(algorithmes.selon_oid("1.3.101.110"), ("x25519", ""))
 
 
+NGINX = """server {
+  listen 443 ssl;
+  ssl_protocols TLSv1.2 TLSv1.3; # TLSv1 retiré
+  ssl_ciphers 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:!RC4:!aNULL';
+  ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+  ssl_conf_command Ciphersuites TLS_AES_128_GCM_SHA256;
+  # ssl_protocols SSLv3;
+}
+"""
+APACHE = """<VirtualHost *:443>
+SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+SSLCipherSuite HIGH:!aNULL:!MD5
+SSLCipherSuite TLSv1.3 TLS_AES_256_GCM_SHA384
+SSLOpenSSLConfCmd Groups X25519:secp384r1
+</VirtualHost>
+"""
+OPENSSL_CNF = """[system_default_sect]
+MinProtocol = TLSv1.2
+CipherString = DEFAULT@SECLEVEL=2
+Groups = X25519MLKEM768:X25519
+; Groups = rien
+"""
+JAVA_SECURITY = """# jdk.tls.disabledAlgorithms=rien, \\
+jdk.tls.namedGroups=ffdhe2048
+jdk.tls.disabledAlgorithms=SSLv3, TLSv1, TLSv1.1, RC4, DES, \\
+    MD5withRSA, DH keySize < 1024
+jdk.tls.namedGroups=x25519, secp256r1
+"""
+
+
+class Tls(unittest.TestCase):
+    def un(self, relatif, texte):
+        reglages = tls.dans_le_fichier(relatif, texte)
+        self.assertEqual(len(reglages), 1)
+        return reglages[0]
+
+    def test_nginx(self):
+        r = self.un("deploy/nginx.conf", NGINX)
+        self.assertEqual((r.source, r.fichier, r.lignes), ("nginx", "deploy/nginx.conf", [3, 4, 5, 6]))
+        self.assertEqual(r.versions, ["TLSv1.2", "TLSv1.3"])
+        self.assertEqual((r.versions_refusees, r.toutes_versions), ([], False))
+        self.assertEqual(r.suites, ["ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-RSA-AES256-GCM-SHA384",
+                                    "TLS_AES_128_GCM_SHA256"])
+        self.assertEqual(r.exclus, ["RC4", "aNULL"])
+        self.assertEqual(r.groupes, ["X25519MLKEM768", "X25519", "prime256v1"])
+
+    def test_nginx_sur_plusieurs_lignes_et_auto(self):
+        r = self.un("conf.d/site", "ssl_protocols\n   TLSv1.3;\nssl_ecdh_curve auto;\nssl_conf_command MinProtocol TLSv1.2;\n")
+        self.assertEqual((r.versions, r.lignes, r.groupes), (["TLSv1.3", "TLSv1.2"], [1, 3, 4], []))
+
+    def test_apache(self):
+        r = self.un("apache/site.conf", APACHE)
+        self.assertEqual((r.source, r.lignes), ("apache", [2, 3, 4, 5]))
+        self.assertEqual((r.versions, r.versions_refusees, r.toutes_versions),
+                         ([], ["SSLv3", "TLSv1", "TLSv1.1"], True))
+        self.assertEqual((r.suites, r.exclus), (["HIGH", "TLS_AES_256_GCM_SHA384"], ["aNULL", "MD5"]))
+        self.assertEqual(r.groupes, ["X25519", "secp384r1"])
+
+    def test_apache_versions_explicites(self):
+        r = self.un("httpd.conf", "SSLProtocol TLSv1.2 +TLSv1.3 -all\nSSLCipherSuite -3DES:+AESGCM\n")
+        self.assertEqual((r.versions, r.toutes_versions), (["TLSv1.2", "TLSv1.3"], False))
+        self.assertEqual((r.suites, r.exclus), (["AESGCM"], ["3DES"]))
+
+    def test_openssl_cnf(self):
+        r = self.un("etc/openssl.cnf", OPENSSL_CNF)
+        self.assertEqual((r.source, r.lignes, r.versions), ("openssl", [2, 3, 4], ["TLSv1.2", "TLSv1.3"]))
+        self.assertEqual(r.versions_refusees, ["SSLv2", "SSLv3", "TLSv1", "TLSv1.1"])
+        self.assertEqual((r.suites, r.groupes), (["DEFAULT@SECLEVEL=2"], ["X25519MLKEM768", "X25519"]))
+
+    def test_openssl_bornes(self):
+        r = self.un("o.cnf", "MinProtocol = TLSv1\nMaxProtocol = TLSv1.2\nMinProtocol = DTLSv1.2\n")
+        self.assertEqual((r.versions, r.lignes), (["TLSv1", "TLSv1.1", "TLSv1.2"], [1, 2]))
+        self.assertEqual(r.versions_refusees, ["SSLv2", "SSLv3", "TLSv1.3"])
+        self.assertEqual(self.un("o.cnf", "Curves = P-256:P-384\n").groupes, ["P-256", "P-384"])
+        seul_max = self.un("o.cnf", "MaxProtocol = TLSv1.1\n")
+        self.assertEqual((seul_max.versions, seul_max.versions_refusees), ([], ["TLSv1.2", "TLSv1.3"]))
+
+    def test_java_security(self):
+        r = self.un("conf/security/java.security", JAVA_SECURITY)
+        # Le « \\ » d'un commentaire ne continue pas la ligne : la ligne 2 est lue.
+        self.assertEqual((r.source, r.lignes), ("java", [2, 3, 5]))
+        self.assertEqual(r.versions_refusees, ["SSLv3", "TLSv1", "TLSv1.1"])
+        self.assertEqual(r.exclus, ["RC4", "DES", "MD5withRSA", "DH keySize < 1024"])
+        self.assertEqual((r.versions, r.groupes), ([], ["ffdhe2048", "x25519", "secp256r1"]))
+
+    def test_rien_sans_directive(self):
+        self.assertEqual(tls.dans_le_fichier("app.conf", "listen 80;\nServerName x\n"), [])
+        self.assertEqual(tls.dans_le_fichier("o.cnf", "ssl_protocols TLSv1;\n"), [])
+
+    def test_commentaire_seulement_en_debut_de_mot(self):
+        self.assertEqual(tls._sans_commentaire("a#b # c"), "a#b ")
+        self.assertEqual(tls._sans_commentaire("# tout"), "")
+
+    def test_fichiers_lus(self):
+        for relatif, lu in (("nginx.conf", True), ("a/NGINX.CONF", True), ("x/ssl.cnf", True),
+                            ("jre/java.security", True), ("sites-enabled/default", True),
+                            ("etc/nginx/vigie", True), ("conf.d/app.py", False), ("src/default", False),
+                            ("README", False),
+                            ("a/b.py", False)):
+            with self.subTest(relatif=relatif):
+                self.assertEqual(tls.candidat(relatif), lu)
+
+    def test_version(self):
+        self.assertEqual([tls.version(v) for v in ("tlsv1.0", "TLSV1.3", "SSLv3", "TLSv2", "all")],
+                         ["TLSv1", "TLSv1.3", "SSLv3", None, None])
+
+
 class Collecte(unittest.TestCase):
     def test_releve_un_depot(self):
         with depot({
@@ -502,6 +610,89 @@ class Document(unittest.TestCase):
             self.skipTest("cyclonedx-python-lib[json-validation] absent")
         erreur = JsonStrictValidator(SchemaVersion.V1_6).validate_str(json.dumps(self.cbom))
         self.assertIsNone(erreur, erreur)
+
+
+class DocumentTls(unittest.TestCase):
+    def setUp(self):
+        self.racine = depot({"deploy/nginx.conf": NGINX, "apache/site.conf": APACHE,
+                             "sites-enabled/default": "ssl_protocols TLSv1.3;\n",
+                             "jre/java.security": JAVA_SECURITY, "etc/openssl.cnf": OPENSSL_CNF,
+                             "src/default": "ssl_protocols TLSv1;\n", "src/app.py": "ssl_protocols TLSv1;\n"})
+        self.inventaire = collecte.collecter(self.racine.name)
+        self.cbom = cyclonedx.document(self.inventaire, "P", "", "", "00000000-0000-4000-8000-000000000000")
+
+    def tearDown(self):
+        self.racine.cleanup()
+
+    def protocoles(self):
+        return [c for c in self.cbom["components"] if c["bom-ref"].startswith("crypto/tls/")]
+
+    def test_collecte(self):
+        self.assertEqual([(r.source, r.fichier) for r in self.inventaire.tls],
+                         [("apache", "apache/site.conf"), ("nginx", "deploy/nginx.conf"),
+                          ("openssl", "etc/openssl.cnf"), ("java", "jre/java.security"),
+                          ("nginx", "sites-enabled/default")])
+        # Un .conf reste lu pour ses algorithmes.
+        self.assertEqual(self.inventaire.par_contexte[("x25519mlkem768", "configuration")], 2)
+
+    def test_biens_protocol(self):
+        nginx = self.protocoles()[1]
+        self.assertEqual(nginx, {
+            "type": "cryptographic-asset", "bom-ref": "crypto/tls/2", "name": "Configuration TLS (nginx)",
+            "cryptoProperties": {"assetType": "protocol", "protocolProperties": {
+                "type": "tls",
+                "cipherSuites": [{"name": "ECDHE-ECDSA-AES128-GCM-SHA256"}, {"name": "ECDHE-RSA-AES256-GCM-SHA384"},
+                                 {"name": "TLS_AES_128_GCM_SHA256"}],
+                "cryptoRefArray": ["crypto/algorithme/x25519", "crypto/algorithme/x25519mlkem768"]}},
+            "evidence": {"occurrences": [{"location": "deploy/nginx.conf", "line": n,
+                                          "additionalContext": "configuration"} for n in (3, 4, 5, 6)]},
+            "properties": [{"name": "vigie:preuve", "value": "configuration"},
+                           {"name": "vigie:tls:source", "value": "nginx"},
+                           {"name": "vigie:tls:versions", "value": "TLSv1.2,TLSv1.3"},
+                           {"name": "vigie:tls:groupes", "value": "X25519MLKEM768,X25519,prime256v1"},
+                           {"name": "vigie:tls:exclus", "value": "RC4,aNULL"}]})
+        apache = self.protocoles()[0]
+        self.assertEqual({p["name"]: p["value"] for p in apache["properties"]}["vigie:tls:toutes-versions"], "oui")
+        self.assertEqual({p["name"]: p["value"] for p in apache["properties"]}["vigie:tls:versions-refusees"],
+                         "SSLv3,TLSv1,TLSv1.1")
+        self.assertNotIn("version", apache["cryptoProperties"]["protocolProperties"])
+        # Une seule version écrite : elle va dans protocolProperties.version.
+        self.assertEqual(self.protocoles()[4]["cryptoProperties"]["protocolProperties"], {"type": "tls", "version": "1.3"})
+        # Un groupe renvoie à un algorithme seulement si le document le contient.
+        self.assertEqual(self.protocoles()[3]["cryptoProperties"]["protocolProperties"]["cryptoRefArray"],
+                         ["crypto/algorithme/x25519"])
+        # Toutes les versions avec une seule écrite, ou des lignes répétées.
+        inventaire = collecte.Inventaire(tls=[tls.Reglage("apache", "a.conf", [2, 2, 1], versions=["TLSv1.3"],
+                                                          toutes_versions=True)])
+        bien = cyclonedx.document(inventaire)["components"][0]
+        self.assertEqual(bien["cryptoProperties"]["protocolProperties"], {"type": "tls"})
+        self.assertEqual([o["line"] for o in bien["evidence"]["occurrences"]], [1, 2])
+        with depot({"jre/java.security": JAVA_SECURITY}) as seul:
+            cbom = cyclonedx.document(collecte.collecter(seul))
+        self.assertEqual(cbom["components"][0]["cryptoProperties"]["protocolProperties"], {"type": "tls"})
+
+    def test_conforme_au_schema_cyclonedx_1_6(self):
+        try:
+            from cyclonedx.schema import SchemaVersion
+            from cyclonedx.validation.json import JsonStrictValidator
+        except ImportError:
+            if os.environ.get("VIGIE_SCHEMA_OBLIGATOIRE"):
+                raise
+            self.skipTest("cyclonedx-python-lib[json-validation] absent")
+        erreur = JsonStrictValidator(SchemaVersion.V1_6).validate_str(json.dumps(self.cbom))
+        self.assertIsNone(erreur, erreur)
+
+    def test_resume(self):
+        resume = cli.resume(self.inventaire)
+        self.assertIn("Configurations TLS : 5", resume)
+        self.assertIn("  Apache, apache/site.conf : versions toutes sauf SSLv3, TLSv1, TLSv1.1", resume)
+        self.assertIn("  nginx, deploy/nginx.conf : versions TLSv1.2, TLSv1.3", resume)
+        self.assertIn("  Java, jre/java.security : versions non écrites ; refusées : SSLv3, TLSv1, TLSv1.1", resume)
+        self.assertIn("  OpenSSL, etc/openssl.cnf : versions TLSv1.2, TLSv1.3 ; refusées : SSLv2, SSLv3, TLSv1, TLSv1.1",
+                      resume)
+        self.assertIn("Configurations TLS : 0", cli.resume(collecte.Inventaire()))
+        tout = cli.resume(collecte.Inventaire(tls=[tls.Reglage("apache", "a.conf", [1], toutes_versions=True)]))
+        self.assertIn("  Apache, a.conf : versions toutes\n", tout)
 
 
 class LigneDeCommande(unittest.TestCase):

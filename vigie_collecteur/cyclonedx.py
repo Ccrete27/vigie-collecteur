@@ -1,5 +1,5 @@
-"""Le CBOM CycloneDX 1.6 : dépendances (avec purl), bibliothèques crypto importées
-et biens cryptographiques.
+"""Le CBOM CycloneDX 1.6 : dépendances (avec purl), bibliothèques crypto importées,
+biens cryptographiques et configuration TLS livrée.
 
 Le document ne contient aucune ligne de code : pour chaque usage, seulement le
 fichier et le numéro de ligne.
@@ -7,7 +7,7 @@ fichier et le numéro de ligne.
 import uuid
 from collections import defaultdict
 
-from . import __version__, algorithmes, imports
+from . import __version__, algorithmes, imports, tls
 
 DEPOT_DU_COLLECTEUR = "https://github.com/Ccrete27/vigie-collecteur"
 
@@ -48,6 +48,38 @@ def _importees(inventaire):
                                  {"name": "vigie:imports", "value": str(inventaire.imports_totaux[cle])},
                                  *({"name": f"vigie:imports:{ou}", "value": str(n)} for ou, n in par_contexte)]
         sortie.append(element)
+    return sortie
+
+
+def _protocoles(inventaire, presents):
+    """Une configuration TLS : un bien « protocol » par source et par fichier.
+    Les groupes reconnus renvoient aux algorithmes du document."""
+    sortie = []
+    for n, r in enumerate(inventaire.tls, 1):
+        proprietes = {"type": "tls"}
+        numeros = [tls.NUMEROS[v] for v in r.versions if v in tls.NUMEROS]
+        if len(r.versions) == 1 and numeros and not r.toutes_versions:
+            proprietes["version"] = numeros[0]
+        if r.suites:
+            proprietes["cipherSuites"] = [{"name": s} for s in r.suites]
+        refs = sorted({_ref_algorithme(cle) for g in r.groupes for cle in algorithmes.dans_la_ligne(g)
+                       if cle in presents})
+        if refs:
+            proprietes["cryptoRefArray"] = refs
+        valeurs = [("vigie:preuve", "configuration"), ("vigie:tls:source", r.source),
+                   ("vigie:tls:versions", ",".join(r.versions)),
+                   ("vigie:tls:versions-refusees", ",".join(r.versions_refusees)),
+                   ("vigie:tls:toutes-versions", "oui" if r.toutes_versions else ""),
+                   ("vigie:tls:groupes", ",".join(r.groupes)),
+                   ("vigie:tls:exclus", ",".join(r.exclus))]
+        sortie.append({
+            "type": "cryptographic-asset", "bom-ref": f"crypto/tls/{n}",
+            "name": f"Configuration TLS ({tls.LIBELLES[r.source]})",
+            "cryptoProperties": {"assetType": "protocol", "protocolProperties": proprietes},
+            "evidence": {"occurrences": [{"location": r.fichier, "line": ligne, "additionalContext": "configuration"}
+                                         for ligne in sorted(set(r.lignes))]},
+            "properties": [{"name": nom, "value": valeur} for nom, valeur in valeurs if valeur],
+        })
     return sortie
 
 
@@ -142,5 +174,6 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
                 "externalReferences": [{"type": "vcs", "url": DEPOT_DU_COLLECTEUR}]}]},
             "component": produit_element,
         },
-        "components": _bibliotheques(inventaire.composants) + _importees(inventaire) + biens + materiaux + certificats,
+        "components": (_bibliotheques(inventaire.composants) + _importees(inventaire) + biens + materiaux
+                       + certificats + _protocoles(inventaire, usages)),
     }
