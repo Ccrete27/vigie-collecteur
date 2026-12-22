@@ -20,9 +20,10 @@ class Inventaire:
     imports_par_contexte: dict = field(default_factory=lambda: defaultdict(int))
     appels: dict = field(default_factory=lambda: defaultdict(int))      # (algorithme, bibliothèque) → nombre de lignes
     certificats: list = field(default_factory=list)                     # [(fichier, infos)]
+    autorites: list = field(default_factory=list)                       # [(fichier, nombre)], magasins d'autorités
     tls: list = field(default_factory=list)                             # [tls.Reglage]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
-    magasins: list = field(default_factory=list)                        # fichiers PKCS #12, jamais ouverts
+    magasins: list = field(default_factory=list)                        # magasins de clés, jamais ouverts
     non_lus: list = field(default_factory=list)                         # [(fichier, type)], dépendances non lues
     illisibles: list = field(default_factory=list)                      # [(fichier, raison)]
 
@@ -73,7 +74,10 @@ def collecter(racine):
                 continue
             lus, illisibles, cle_privee = certificats.dans_le_fichier(
                 octets, der_brut=extension in certificats.EXTENSIONS_DER)
-            inventaire.certificats.extend((relatif, infos) for infos in lus)
+            if len(lus) >= certificats.AUTORITES_MIN:
+                inventaire.autorites.append((relatif, len(lus)))
+            else:
+                inventaire.certificats.extend((relatif, infos) for infos in lus)
             if illisibles:
                 inventaire.illisibles.append((relatif, f"{illisibles} certificat(s) illisible(s)"))
             if cle_privee:
@@ -95,8 +99,21 @@ def collecter(racine):
     return inventaire
 
 
+# Une mention dans ces contextes n'appelle rien.
+SANS_APPEL = (contexte.COMMENTAIRE, contexte.NOM, contexte.TRADUCTION)
+
+
+def _contexte(ligne, masque, position, extension, hors_chaine, traduction):
+    ou = contexte.selon_masque(masque, position, hors_chaine)
+    if traduction and ou in (contexte.CHAINE, contexte.CONFIGURATION):
+        return contexte.TRADUCTION
+    if ou == contexte.CODE and contexte.est_un_nom_de_donnee(ligne, position, extension):
+        return contexte.NOM
+    return ou
+
+
 def _lire_le_code(inventaire, relatif, extension, texte):
-    test = contexte.est_un_test(relatif)
+    test, traduction = contexte.est_un_test(relatif), contexte.est_une_traduction(relatif)
     hors_chaine = contexte.hors_chaine(extension)
     lignes = texte.splitlines()
     masques = None
@@ -109,7 +126,19 @@ def _lire_le_code(inventaire, relatif, extension, texte):
         if contexte.selon_masque(masques[ligne_cle - 1], colonne) == contexte.CODE:
             _noter_import(inventaire, cle, relatif, numero, contexte.TEST if test else contexte.CODE)
             importees.add(cle)
+    par_nom = {}
+    for cle, numero, colonne, nom in imports.sans_import(lignes, extension):
+        if masques is None:
+            masques = contexte.masques("\n".join(lignes), extension)
+        if contexte.selon_masque(masques[numero - 1], colonne) != contexte.CODE:
+            continue
+        # Une seule preuve par fichier, et aucune si le fichier importe déjà la bibliothèque.
+        if cle not in importees:
+            _noter_import(inventaire, cle, relatif, numero, contexte.TEST if test else contexte.CODE)
+            importees.add(cle)
+        par_nom[nom] = cle
     noms = {nom: cle for nom, cle in appels.noms_lies(lignes, extension).items() if cle in importees} if importees else {}
+    noms = {**par_nom, **noms}
     motif = appels.motif(noms)
     for numero, ligne in enumerate(lignes, 1):
         trouvees = algorithmes.positions_dans_la_ligne(ligne)
@@ -122,11 +151,11 @@ def _lire_le_code(inventaire, relatif, extension, texte):
             if test:
                 ou = contexte.TEST
             else:
-                ou = max((contexte.selon_masque(masque, p, hors_chaine) for p in positions),
+                ou = max((_contexte(ligne, masque, p, extension, hors_chaine, traduction) for p in positions),
                          key=contexte.FORCE.get)
             _noter(inventaire, cle, relatif, numero, ou)
             # Une ligne d'import n'appelle rien.
-            if ou != contexte.COMMENTAIRE and numero not in lignes_d_import:
+            if ou not in SANS_APPEL and numero not in lignes_d_import:
                 for bibliotheque in appels.dans_la_ligne(ligne, motif, noms,
                                                          lambda p, m=masque: p >= len(m) or m[p] == "c"):
                     inventaire.appels[(cle, bibliotheque)] += 1

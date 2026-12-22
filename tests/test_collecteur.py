@@ -300,6 +300,32 @@ class Algorithmes(unittest.TestCase):
         self.cas("sha256 = hashlib.sha256()", [])
 
 
+class NomsParLangage(unittest.TestCase):
+    """Les noms propres à .NET, PHP, Ruby et Rust."""
+
+    def test_noms(self):
+        for ligne, attendu in (
+            ("OPENSSL_KEYTYPE_RSA", ["rsa"]), ("OPENSSL_KEYTYPE_EC", ["ec"]), ("OPENSSL_KEYTYPE_DSA", ["dsa"]),
+            ("OPENSSL_KEYTYPE_DH", ["dh"]), ("openssl_dh_compute_key($a)", ["dh"]), ("OPENSSL_ALGO_SHA1", ["sha-1"]),
+            ("OPENSSL_ALGO_MD5", ["md5"]), ("OPENSSL_ALGO_SHA256", []),
+            ("sodium_crypto_sign_keypair()", ["ed25519"]), ("sodium.crypto_sign(m)", ["ed25519"]),
+            ("sodium_crypto_box($m)", ["x25519"]), ("sodium_crypto_kx_keypair()", ["x25519"]),
+            ("sodium_crypto_scalarmult($a)", ["x25519"]), ("sodium_crypto_scalarmult_ristretto255($a)", []),
+            ("sodium_crypto_secretbox($m)", []),
+            ("PKey::EC.new", ["ec"]), ("PKey::DH.new", ["dh"]), ('getInstance("EC")', ["ec"]), ("ECCurve.X", ["ec"]),
+            ("elliptic.P256()", ["ec"]), ("prime256v1", ["ec"]), ("secp256k1", ["ec"]), ("secp384r1", ["ec"]),
+            ("secp521r1", ["ec"]),
+            ("MLKem.Generate", ["ml-kem"]), ("MLDsa.Import", ["ml-dsa"]), ("SlhDsa.Import", ["slh-dsa"]),
+            ("libcrux_ml_kem::x", ["ml-kem"]), ("ml_kem::x", ["ml-kem"]), ("ml_dsa::x", ["ml-dsa"]),
+            ("libcrux_ml_dsa::x", ["ml-dsa"]), ("slh_dsa::x", ["slh-dsa"]),
+            ("ed25519_dalek::x", ["ed25519"]), ("x25519_dalek::x", ["x25519"]), ("curve25519_dalek::x", []),
+            ("MD5CryptoServiceProvider", ["md5"]), ("SHA1Managed", ["sha-1"]), ("DESCryptoServiceProvider", ["3des"]),
+            ("TripleDESCng", ["3des"]), ("DSACryptoServiceProvider", ["dsa"]),
+        ):
+            with self.subTest(ligne=ligne):
+                self.assertEqual(algorithmes.dans_la_ligne(ligne), attendu)
+
+
 class Contexte(unittest.TestCase):
     """Où se trouve une occurrence : le contexte le plus fort de la ligne."""
 
@@ -370,6 +396,67 @@ class Contexte(unittest.TestCase):
                 self.assertFalse(contexte.est_un_test(chemin))
 
 
+class Bruit(unittest.TestCase):
+    """Ce qui nomme un algorithme sans s'en servir : textes traduits et noms de données."""
+
+    def test_fichiers_de_traduction(self):
+        for chemin in ("apps/x/l10n/fr.js", "lang/pt_BR/auth.php", "locales/zh-Hans-CN.ts", "a/i18n/sr@latin.js",
+                       "theme/messages/messages_uk.properties", "messages.properties"):
+            with self.subTest(chemin=chemin):
+                self.assertTrue(contexte.est_une_traduction(chemin))
+        for chemin in ("src/i18n/chargeur.js", "fr/outil.js", "application_fr.properties", "conf/messages_fr.conf",
+                       "l10n.js", "lang/Parser.php"):
+            with self.subTest(chemin=chemin):
+                self.assertFalse(contexte.est_une_traduction(chemin))
+
+    def test_noms_de_donnees(self):
+        for ligne, extension in (("x.sha1", ".js"), ("$this->md5;", ".php"), ("f?.sha1 || ''", ".ts"), ("{ sha1: a }", ".js"),
+                                 ("t.string :sha1, null: false", ".rb"), ("a[0].md5 = 1", ".js"), ("h.sha_1)", ".go")):
+            with self.subTest(ligne=ligne):
+                self.assertTrue(contexte.est_un_nom_de_donnee(ligne, min(p for p in (ligne.find("sha"), ligne.find("md5"))
+                                                                         if p >= 0), extension))
+        for ligne, extension in (("x.sha1()", ".js"), ("forge.x.sha1.create()", ".js"), ("sha1::digest(x)", ".rs"),
+                                 ("hashlib.sha1, x", ".py"), ("Algo.sha1", ".cs"), ("Sorte.sha1", ".cs"), ("sha1(x)", ".php"), ("sha1 = 1", ".py"),
+                                 ("digest(:sha1)", ".rb"), ("t :sha1", ".js"), ("a::sha1", ".rb"), ("c ? a :md5", ".php"),
+                                 ("md.sha1", ".js"), ("a::md5: 1", ".js")):
+            with self.subTest(ligne=ligne):
+                self.assertFalse(contexte.est_un_nom_de_donnee(ligne, min(p for p in (ligne.find("sha1"), ligne.find("md5"))
+                                                                          if p >= 0), extension))
+        self.assertFalse(contexte.est_un_nom_de_donnee("x.SHA1", 2, ".js"))
+
+    def test_contextes_du_collecteur(self):
+        with depot({
+            "l10n/fr.js": "t = { \"RSA key\": \"Clé RSA\" };\nRSA.f();\nx = 'RSA'; // RSA\n",
+            "lang/fr.php": "openssl_sign('RSA');\n",
+            "messages_fr.properties": "aide=Clé RSA\n# RSA\n",
+            "tests/l10n/fr.js": "x = 'RSA';\n",
+            "a.rb": "OpenSSL::X\nt.string :sha1\nOpenSSL::Digest.new(x.sha1)\nx.sha1; y = 'sha1'\nDigest::SHA1.new(x.sha1)\nx.sha1 # sha1\n'f.sha1 a'\n",
+        }) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(inventaire.usages["rsa"], [
+            ("l10n/fr.js", 1, "traduction"), ("l10n/fr.js", 2, "code"), ("l10n/fr.js", 3, "traduction"),
+            ("lang/fr.php", 1, "traduction"),
+            ("messages_fr.properties", 1, "traduction"), ("messages_fr.properties", 2, "commentaire"),
+            ("tests/l10n/fr.js", 1, "test")])
+        # Le plus fort l'emporte sur la ligne ; un nom de donnée n'appelle rien.
+        self.assertEqual(inventaire.usages["sha-1"], [("a.rb", 2, "nom"), ("a.rb", 3, "nom"), ("a.rb", 4, "chaine"),
+                                                      ("a.rb", 5, "code"), ("a.rb", 6, "nom"), ("a.rb", 7, "chaine")])
+        self.assertEqual(dict(inventaire.appels), {})
+
+    def test_magasin_d_autorites(self):
+        pem = (DONNEES / "ec-p256.pem").read_bytes()
+        n = certificats.AUTORITES_MIN
+        with depot({"ca-bundle.crt": pem * n, "chaine.pem": pem * (n - 1)}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual({f for f, _ in inventaire.certificats}, {"chaine.pem"})
+        self.assertEqual(inventaire.autorites, [("ca-bundle.crt", n)])
+        self.assertIn(f"Magasin d'autorités laissé de côté : ca-bundle.crt ({n} certificats)", cli.resume(inventaire))
+        cbom = cyclonedx.document(inventaire)
+        self.assertEqual(cbom["metadata"]["properties"], [{"name": "vigie:certificats-d-autorites", "value": str(n)}])
+        self.assertNotIn("ca-bundle", json.dumps(cbom))
+        valide_au_schema(self, cbom)
+
+
 class Imports(unittest.TestCase):
     """Les bibliothèques crypto que le code importe, langage par langage."""
 
@@ -429,9 +516,22 @@ class Imports(unittest.TestCase):
             "extern crate openssl;\n"
             "use sodiumoxide::crypto::box_;\n"
             "use oqs::kem;\n"
-            "use crate::ring;\n"
             "use ringx::a;\n", ".rs"),
             ["ring", "rustls", "aws-lc-rs", "rust-openssl", "sodiumoxide", "rust-oqs"])
+        self.assertEqual(self.cles("use crate::ring;\n", ".rs"), [])
+
+    def test_rust_chaque_paquet_du_catalogue(self):
+        attendus = {"rsa": "rust-rsa", "dsa": "rust-dsa", "ecdsa": "rust-ecdsa", "p256": "rust-p256", "p384": "rust-p384",
+                    "p521": "rust-p521", "k256": "rust-k256", "ml_kem": "rust-ml-kem", "ml_dsa": "rust-ml-dsa",
+                    "slh_dsa": "rust-slh-dsa", "libcrux_ml_kem": "libcrux-ml-kem", "libcrux_ml_dsa": "libcrux-ml-dsa",
+                    "ed25519_dalek": "ed25519-dalek", "x25519_dalek": "x25519-dalek",
+                    "curve25519_dalek": "curve25519-dalek", "boring": "rust-boring", "native_tls": "rust-native-tls",
+                    "jsonwebtoken": "rust-jsonwebtoken", "josekit": "rust-josekit", "snow": "rust-snow",
+                    "hpke": "rust-hpke"}
+        for module, cle in attendus.items():
+            with self.subTest(module=module):
+                self.assertEqual(self.cles(f"use {module}::X;\n", ".rs"), [cle])
+                self.assertEqual(self.sans(f"let x = {module}::X;\n", ".rs"), [(cle, 1, module)])
 
     def test_java_et_kotlin(self):
         self.assertEqual(self.cles(
@@ -466,6 +566,82 @@ class Imports(unittest.TestCase):
         self.assertEqual(self.cles("require 'openssl'\nrequire(\"rbnacl\")\nrequire 'openssl_x'\n", ".rb"),
                          ["ruby-openssl", "rbnacl"])
 
+    def test_csharp(self):
+        self.assertEqual(self.cles(
+            "using System.Security.Cryptography;\n"
+            "global using System.Security.Cryptography.X509Certificates;\n"
+            "using static System.Net.Security.SslStream;\n"
+            "using Xml = global::System.Security.Cryptography.Xml.EncryptedXml;\n"
+            "using Microsoft.IdentityModel.Tokens;\n"
+            "using System.IdentityModel.Tokens.Jwt;\n"
+            "using Microsoft.IdentityModel.JsonWebTokens;\n"
+            "using Org.BouncyCastle.Crypto;\n"
+            "using NSec.Cryptography;\n"
+            "using Sodium;\n"
+            "using Jose;\n"
+            "using System.Security.Claims;\n"
+            "using (Jose.Ouvrir()) { }\n"
+            "using var cle = Jose.Cle;\n"
+            "using Jose.Cle cle = Nouvelle();\n"
+            "using Sodiumx;\n", ".cs"),
+            ["dotnet-crypto"] * 4 + ["dotnet-identitymodel"] * 3
+            + ["bouncy-castle-dotnet", "nsec", "sodium-core", "jose-jwt"])
+
+    def test_jetons_de_php_et_ruby(self):
+        self.assertEqual(self.cles("use Firebase\\JWT\\JWT;\nuse Lcobucci\\JWT\\Token;\nuse Jose\\Component\\Core\\JWK;\n"
+                                   "use Firebase\\Autre;\n", ".php"), ["php-jwt", "lcobucci-jwt", "web-token"])
+        self.assertEqual(self.cles("require 'jwt'\n", ".rb"), ["ruby-jwt"])
+
+    def test_rust_un_module_du_fichier_n_est_pas_un_paquet(self):
+        self.assertEqual(self.cles("mod hpke;\npub use hpke::Emetteur;\nuse rsa::{self, Cle};\n", ".rs"), ["rust-rsa"])
+        self.assertEqual(self.cles("use openssl::rsa;\nuse rsa::Rsa;\n", ".rs"), ["rust-openssl"])
+
+    def sans(self, texte, extension):
+        return [(cle, numero, nom) for cle, numero, _, nom in imports.sans_import(texte.splitlines(), extension)]
+
+    def test_php_sans_import(self):
+        self.assertEqual(self.sans(
+            "$k = openssl_pkey_new($c);\n"
+            "return \\sodium_crypto_sign_detached ($m, $s);\n"
+            "$this->openssl_sign($a); Outil::openssl_sign($a);\n"
+            "function openssl_sign($a) {}\n"
+            "openssl_maison(1); mon_openssl_sign(1); $openssl_sign(1); App\\openssl_sign(1);\n"
+            "sodium_bin2hex($x); if (openssl_sign) {}\n", ".php"),
+            [("php-openssl", 1, "openssl_pkey_new"), ("php-sodium", 2, "\\sodium_crypto_sign_detached")])
+
+    def test_ruby_sans_import(self):
+        self.assertEqual(self.sans(
+            "OpenSSL::PKey::RSA.new(2048)\n"
+            "x = ::RbNaCl::SecretBox\n"
+            "JWT.encode(a, b)\n"
+            "Faraday::OpenSSL::X\nMonOpenSSL::X\nJWT.verifier\nMon::JWT.decode(a)\nOpenSSL.debug\n", ".rb"),
+            [("ruby-openssl", 1, "OpenSSL"), ("rbnacl", 2, "RbNaCl"), ("ruby-jwt", 3, "JWT")])
+        self.assertEqual(self.sans("OpenSSL::X; openssl_sign(a); rsa::X\n", ".cpp"), [])
+
+    def test_rust_sans_import(self):
+        self.assertEqual(self.sans("fn a(e: rsa::Error) { ::boring::x(); }\n"
+                                   "crate::p256::X; mon_rsa::X; rsa::Y;\n", ".rs"),
+                         [("rust-rsa", 1, "rsa"), ("rust-boring", 1, "boring"), ("rust-rsa", 2, "rsa")])
+        # Un nom que le fichier donne à autre chose n'est pas le paquet.
+        for debut in ("mod rsa;", "pub(crate) mod rsa {", "use openssl::rsa;", "use openssl::{\n  pkey,\n  rsa,\n};",
+                      "use crate::cles as rsa;", "use autre as rsa;", "fn a() {}\n  pub mod rsa;", "use openssl::rsa::{self, Rsa};"):
+            with self.subTest(debut=debut):
+                self.assertNotIn("rust-rsa", [c for c, _, _ in self.sans(f"{debut}\nrsa::X;\n", ".rs")])
+        for debut in ("use openssl::rsa::Rsa;", "use rsa::{self, Cle};", "use openssl::rsa as autre;"):
+            with self.subTest(debut=debut):
+                self.assertEqual([c for c, _, _ in self.sans(f"{debut}\nlet x = rsa::X;\n", ".rs")][-1], "rust-rsa")
+
+    def test_sans_import_une_preuve_par_fichier(self):
+        with depot({
+            "a.php": "// openssl_sign($x)\n$a = 'openssl_sign($x)';\nopenssl_sign($x);\nopenssl_verify($x);\n",
+            "b.rb": "require 'openssl'\nOpenSSL::PKey\n",
+            "tests/c.rs": "let e = rsa::Error;\n",
+        }) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.imports), {"php-openssl": [("a.php", 3, "code")],
+                                                    "ruby-openssl": [("b.rb", 1, "code")],
+                                                    "rust-rsa": [("tests/c.rs", 1, "test")]})
+
     def test_extension_sans_langage(self):
         self.assertEqual(self.cles("import ssl\n", ".conf"), [])
 
@@ -473,7 +649,7 @@ class Imports(unittest.TestCase):
         self.assertEqual(len(imports.PAR_CLE), len(imports.CATALOGUE))
         for b in imports.CATALOGUE:
             with self.subTest(cle=b.cle):
-                self.assertTrue(b.modules)
+                self.assertTrue(b.modules or b.sans_import)
                 self.assertTrue(not b.purl or b.purl.startswith("pkg:"))
 
     def test_contexte_d_un_import(self):
@@ -535,10 +711,29 @@ class Appels(unittest.TestCase):
                          {"KeyPairGenerator": "java-jca", "copy": "bouncy-castle"})
         self.assertEqual(self.noms(".php", "use phpseclib3\\Crypt\\RSA;\nuse Defuse\\Crypto\\Key as Cle;\n"),
                          {"RSA": "phpseclib", "Cle": "defuse-php-encryption"})
-        self.assertEqual(self.noms(".rb", "require 'openssl'\nrequire 'rbnacl'\nrequire 'json'\n"),
-                         {"OpenSSL": "ruby-openssl", "RbNaCl": "rbnacl"})
+        self.assertEqual(self.noms(".rb", "require 'openssl'\nrequire 'rbnacl'\nrequire 'json'\nrequire 'jwt'\n"),
+                         {"OpenSSL": "ruby-openssl", "RbNaCl": "rbnacl", "JWT": "ruby-jwt"})
         self.assertEqual(self.noms(".c", "#include <openssl/evp.h>\n"), {})
         self.assertEqual(self.noms(".txt", "import rsa\n"), {})
+
+    def test_csharp_les_types_de_l_espace_de_noms(self):
+        noms = self.noms(".cs", "using System.Security.Cryptography;\n")
+        self.assertEqual(set(noms), set(appels.TYPES_DOTNET))
+        self.assertEqual(set(noms.values()), {"dotnet-crypto"})
+        self.assertEqual(self.noms(".cs", "using System.Security.Cryptography.X509Certificates;\nusing Jose;\n"), {})
+
+    def test_appels_sans_import(self):
+        with depot({
+            "a.cs": "using System.Security.Cryptography;\nvar k = RSA.Create(2048);\nvar m = new MD5CryptoServiceProvider();\n",
+            "b.cs": "var k = RSA.Create(2048);\n",
+            "c.php": "$k = \\openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA]);\nsodium_crypto_sign_detached($a);\n",
+            "d.rb": "k = OpenSSL::PKey::RSA.new(2048)\n",
+            "e.rs": "fn a() -> Result<rsa::RsaPrivateKey, E> {}\n",
+        }) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.appels), {
+            ("rsa", "dotnet-crypto"): 1, ("md5", "dotnet-crypto"): 1, ("rsa", "php-openssl"): 1,
+            ("ed25519", "php-sodium"): 1, ("rsa", "ruby-openssl"): 1, ("rsa", "rust-rsa"): 1})
 
     def test_un_appel_est_un_nom_lie_suivi_d_un_point_d_un_double_deux_points_ou_d_une_parenthese(self):
         noms = {"rsa": "a", "Cipher": "b", "ring": "c", "RSA": "d", "gen": "e"}
@@ -806,9 +1001,11 @@ class Collecte(unittest.TestCase):
 
     def test_magasin_de_cles_signale_jamais_ouvert(self):
         pem = (DONNEES / "ec-p256.pem").read_bytes()    # lisible : s'il était ouvert, il serait compté
-        with depot({"a.p12": pem, "b/C.PFX": pem}) as racine:
+        with depot({"a.p12": pem, "b/C.PFX": pem, **{f"c/x.{e}": pem for e in (
+                "jks", "jceks", "bks", "bcfks", "keystore", "truststore")}}) as racine:
             inventaire = collecte.collecter(racine)
-        self.assertEqual(inventaire.magasins, ["a.p12", "b/C.PFX"])
+        self.assertEqual(inventaire.magasins, ["a.p12", "b/C.PFX", "c/x.bcfks", "c/x.bks", "c/x.jceks", "c/x.jks",
+                                               "c/x.keystore", "c/x.truststore"])
         self.assertEqual((inventaire.certificats, inventaire.cles_privees, inventaire.illisibles), ([], [], []))
         self.assertIn("magasin de clés dans le dépôt : b/C.PFX. Il n'a pas été ouvert", cli.resume(inventaire))
         self.assertNotIn("a.p12", json.dumps(cyclonedx.document(inventaire)))
@@ -958,7 +1155,7 @@ class DocumentTls(unittest.TestCase):
                 "type": "tls",
                 "cipherSuites": [{"name": "ECDHE-ECDSA-AES128-GCM-SHA256"}, {"name": "ECDHE-RSA-AES256-GCM-SHA384"},
                                  {"name": "TLS_AES_128_GCM_SHA256"}],
-                "cryptoRefArray": ["crypto/algorithme/x25519", "crypto/algorithme/x25519mlkem768"]}},
+                "cryptoRefArray": ["crypto/algorithme/ec", "crypto/algorithme/x25519", "crypto/algorithme/x25519mlkem768"]}},
             "evidence": {"occurrences": [{"location": "deploy/nginx.conf", "line": n,
                                           "additionalContext": "configuration"} for n in (3, 4, 5, 6)]},
             "properties": [{"name": "vigie:preuve", "value": "configuration"},
@@ -975,7 +1172,7 @@ class DocumentTls(unittest.TestCase):
         self.assertEqual(self.protocoles()[4]["cryptoProperties"]["protocolProperties"], {"type": "tls", "version": "1.3"})
         # Un groupe renvoie à un algorithme seulement si le document le contient.
         self.assertEqual(self.protocoles()[3]["cryptoProperties"]["protocolProperties"]["cryptoRefArray"],
-                         ["crypto/algorithme/x25519"])
+                         ["crypto/algorithme/ec", "crypto/algorithme/x25519"])
         # Toutes les versions avec une seule écrite, ou des lignes répétées.
         inventaire = collecte.Inventaire(tls=[tls.Reglage("apache", "a.conf", [2, 2, 1], versions=["TLSv1.3"],
                                                           toutes_versions=True)])
