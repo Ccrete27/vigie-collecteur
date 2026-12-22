@@ -15,8 +15,14 @@ from . import __version__, algorithmes, collecte, cyclonedx, imports, manifestes
 def _dependances(inventaire):
     """Le nombre de dépendances, et ce qui manque à ce nombre."""
     lignes = [f"Dépendances : {len({c.purl for c in inventaire.composants})}"]
-    if any(c.fichier.endswith(maven.NOM) for c in inventaire.composants):
-        lignes.append("  Maven : seules les dépendances directes sont dans un pom.xml, pas celles qu'elles entraînent.")
+    if inventaire.releve_maven.directes:
+        lignes.append(f"  Maven : seules les dépendances directes sont lues dans {len(inventaire.releve_maven.directes)} pom.xml "
+                      f"(ex. {inventaire.releve_maven.directes[0]}).")
+        lignes.append(f"  Pour les avoir toutes, lancez « {maven.COMMANDE} » à la racine, puis relancez le collecteur.")
+    for liste, pom in inventaire.releve_maven.perimees:
+        lignes.append(f"  Attention, {liste} ne correspond plus à {pom} : relancez la commande Maven.")
+    for liste, projet in inventaire.releve_maven.inconnues:
+        lignes.append(f"  Attention, {liste} : aucun pom.xml du dépôt ne décrit {projet}, cette liste n'est pas lue.")
     sans_version = {c.purl for c in inventaire.composants if not c.version}
     if sans_version:
         lignes.append(f"  Maven : {len(sans_version)} sans version, car le dépôt ne la donne pas (ex. {min(sans_version)})")
