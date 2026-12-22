@@ -75,9 +75,21 @@ class Manifestes(unittest.TestCase):
         self.assertEqual(purls(manifestes.package_lock(texte, "p")), ["pkg:npm/node-forge@1.3.1", "pkg:npm/x@0.1.0"])
 
     def test_cargo_poetry_uv(self):
-        texte = '[[package]]\nname = "rustls"\nversion = "0.23.22"\n\n[[package]]\nname = "sans-version"\n'
+        source = 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        texte = ('[[package]]\nname = "rustls"\nversion = "0.23.22"\n' + source
+                 + '\n[[package]]\nname = "sans-version"\n' + source)
         self.assertEqual(purls(manifestes.cargo_lock(texte, "Cargo.lock")), ["pkg:cargo/rustls@0.23.22"])
         self.assertEqual(purls(manifestes.poetry_ou_uv_lock(texte, "uv.lock")), ["pkg:pypi/rustls@0.23.22"])
+
+    def test_les_paquets_du_depot_ne_sont_pas_des_dependances(self):
+        # Vaultwarden réel : sa propre caisse (1.0.0) prenait les failles du paquet publié du même nom.
+        self.assertEqual(manifestes.cargo_lock('[[package]]\nname = "vaultwarden"\nversion = "1.0.0"\n', "Cargo.lock"), [])
+        for source, garde in (('{ editable = "." }', False), ('{ virtual = "." }', False), ('{ directory = "x" }', False),
+                              ('{ type = "directory", url = "x" }', False), ('{ type = "file", url = "x" }', False),
+                              ('{ type = "git", url = "x" }', True), ('{ registry = "https://pypi.org/simple" }', True)):
+            with self.subTest(source=source):
+                texte = f'[[package]]\nname = "a"\nversion = "1.0"\nsource = {source}\n'
+                self.assertEqual(len(manifestes.poetry_ou_uv_lock(texte, "uv.lock")), int(garde))
 
     def test_requirements_ne_garde_que_les_versions_exactes(self):
         texte = ("cryptography==44.0.1\nrequests[socks]==2.32.3 ; python_version >= '3.9'\n"
@@ -468,7 +480,7 @@ class Contexte(unittest.TestCase):
 
     def test_est_un_test(self):
         for chemin in ("tests/a.py", "pkg/__tests__/x.js", "a/testdata/b.go", "test_x.py", "x_test.go",
-                       "FooTest.java", "FooTests.kt", "x.test.tsx", "user_spec.rb", "Spec/a.cs"):
+                       "FooTest.java", "FooTests.kt", "FooTests.vb", "FooTests.fs", "x.test.tsx", "user_spec.rb", "Spec/a.cs"):
             with self.subTest(chemin=chemin):
                 self.assertTrue(contexte.est_un_test(chemin))
         for chemin in ("src/latest.py", "contest/a.py", "attestation.go", "testament.java", "src/tester.js",
@@ -668,6 +680,47 @@ class Imports(unittest.TestCase):
             ["dotnet-crypto"] * 4 + ["dotnet-identitymodel"] * 3
             + ["bouncy-castle-dotnet", "nsec", "sodium-core", "jose-jwt"])
 
+    def test_une_chaine_d_une_ligne_s_arrete_a_la_fin_de_la_ligne(self):
+        self.assertEqual(contexte.masques('a = "x\\\nb = 1\n"y" z', ".c"), ["ccccsss", "ccccc", "ssscc"])
+        self.assertEqual(contexte.masques("a /* b\nc", ".c"), ["ccmmmm", "m"])
+
+    def test_les_noms_de_swift_et_x_wing(self):
+        for ligne, attendu in (("kSecAttrKeyTypeRSA", ["rsa"]), ("_RSA.Signing.PrivateKey", ["rsa"]),
+                               ("kSecAttrKeyTypeECSECPrimeRandom", ["ec"]), ("X-Wing", ["x-wing"]),
+                               ("sodium.crypto_kem_xwing_keypair()", ["x-wing"]), ("XWingMLKEM768X25519", ["x-wing"]),
+                               ("Boxwing", []), ("P256.Signature", []), ("Curve25519.Signing", ["ed25519"]),
+                               ("Curve25519.KeyAgreement", ["x25519"])):
+            with self.subTest(ligne=ligne):
+                self.assertEqual(algorithmes.dans_la_ligne(ligne), attendu)
+
+    def test_vb(self):
+        self.assertEqual(self.cles(
+            "Imports System.Security.Cryptography\n"
+            "imports Xml = Global.System.Security.Cryptography.Xml\n"
+            "Imports System.Text, NSec.Cryptography , J = Jose\n"
+            "Imports System.Text\n"
+            "Dim Imports2 = Jose.X\n", ".vb"), ["dotnet-crypto"] * 2 + ["nsec", "jose-jwt"])
+
+    def test_fsharp(self):
+        texte = ("open System.Security.Cryptography\n    open type System.Security.Cryptography.RSA\n"
+                 "open global.Org.BouncyCastle.Crypto\nopen System.IO\nopenJose x\n")
+        for extension in (".fs", ".fsx", ".fsi"):
+            self.assertEqual(self.cles(texte, extension), ["dotnet-crypto"] * 2 + ["bouncy-castle-dotnet"])
+
+    def test_swift(self):
+        self.assertEqual(self.cles(
+            "import CryptoKit\n"
+            "import struct CryptoKit.SHA256\n"
+            "@preconcurrency import Security\n"
+            "@_spi(Interne) @_exported public import Crypto\n"
+            "internal import _CryptoExtras\n"
+            "    import X509\n"
+            "import NIOSSL\nimport CryptoSwift\nimport Sodium\nimport JWTKit\nimport CommonCrypto\nimport OpenSSL\n"
+            "#if canImport(CryptoKit)\n"
+            "import CryptoKitMaison\nimport Foundation\nimportCrypto()\n", ".swift"),
+            ["apple-crypto"] * 3 + ["swift-crypto"] * 2
+            + ["swift-certificates", "swift-nio-ssl", "cryptoswift", "swift-sodium", "jwt-kit", "apple-crypto", "openssl"])
+
     def test_jetons_de_php_et_ruby(self):
         self.assertEqual(self.cles("use Firebase\\JWT\\JWT;\nuse Lcobucci\\JWT\\Token;\nuse Jose\\Component\\Core\\JWK;\n"
                                    "use Firebase\\Autre;\n", ".php"), ["php-jwt", "lcobucci-jwt", "web-token"])
@@ -802,6 +855,34 @@ class Appels(unittest.TestCase):
         self.assertEqual(set(noms), set(appels.TYPES_DOTNET))
         self.assertEqual(set(noms.values()), {"dotnet-crypto"})
         self.assertEqual(self.noms(".cs", "using System.Security.Cryptography.X509Certificates;\nusing Jose;\n"), {})
+
+    def test_vb_fsharp_et_swift_les_types_visibles(self):
+        for extension, ligne in ((".vb", "Imports System.Text, System.Security.Cryptography\n"),
+                                 (".fs", "open System.Security.Cryptography\n")):
+            self.assertEqual(set(self.noms(extension, ligne)), set(appels.TYPES_DOTNET))
+        self.assertEqual(self.noms(".vb", "Imports System.Security.Cryptography.Xml\n"), {})
+        for module, cle in (("CryptoKit", "apple-crypto"), ("Crypto", "swift-crypto"), ("_CryptoExtras", "swift-crypto")):
+            self.assertEqual(self.noms(".swift", f"import {module}\n"), dict.fromkeys(appels.TYPES_SWIFT, cle))
+        for module in ("Security", "CommonCrypto", "NIOSSL", "Foundation", "JWTKit"):
+            self.assertEqual(self.noms(".swift", f"import {module}\n"), {})
+
+    def test_appels_en_vb_fsharp_et_swift(self):
+        with depot({
+            "a.vb": "Imports System.Security.Cryptography\n' RSA.Create()\nDim c = \"C:\\\" : Dim k = RSA.Create(2048)\n",
+            "b.fs": "open System.Security.Cryptography\nlet f = (*) 2 3\nlet h = SHA1.Create()\n(* MD5.Create() *)\n",
+            "c.swift": "import CryptoKit\nlet a = P256.Signing.PrivateKey()\nlet b = Curve25519.Signing.PrivateKey()\n"
+                       "let c = Curve25519.KeyAgreement.PrivateKey()\nlet d = P384.KeyAgreement.PrivateKey()\n"
+                       "let e = try MLKEM768.PrivateKey()\nlet f = Insecure.MD5.hash(data: x)\n"
+                       "let g = XWingMLKEM768X25519.PrivateKey()\n",
+        }) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.appels), {
+            ("rsa", "dotnet-crypto"): 1, ("sha-1", "dotnet-crypto"): 1, ("ecdsa", "apple-crypto"): 1,
+            ("ed25519", "apple-crypto"): 1, ("x25519", "apple-crypto"): 1, ("ecdh", "apple-crypto"): 1,
+            ("ml-kem", "apple-crypto"): 1, ("md5", "apple-crypto"): 1, ("x-wing", "apple-crypto"): 1})
+        self.assertEqual(dict(inventaire.par_contexte)[("rsa", "commentaire")], 1)
+        self.assertEqual(dict(inventaire.par_contexte)[("rsa", "code")], 1)
+        self.assertEqual(dict(inventaire.par_contexte)[("md5", "commentaire")], 1)
 
     def test_appels_sans_import(self):
         with depot({

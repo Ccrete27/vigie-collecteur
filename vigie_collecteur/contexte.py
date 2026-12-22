@@ -10,6 +10,7 @@ ses occurrences. Une chaîne d'un fichier de traduction donne « traduction » :
 texte affiché, pas un usage. « sha1 » ou « md5 » qui nomme une donnée
 (`fichier.sha1`, `sha1: …`) donne « nom » : une colonne ou un champ, pas un calcul.
 """
+import functools
 import itertools
 import re
 from dataclasses import dataclass
@@ -25,9 +26,11 @@ FORCE = {CODE: 5, CONFIGURATION: 5, CHAINE: 4, NOM: 3, TRADUCTION: 2, COMMENTAIR
 class Syntaxe:
     lignes: tuple = ()          # débuts de commentaire jusqu'à la fin de la ligne
     blocs: tuple = ()           # (début, fin) des commentaires de bloc
-    chaines: tuple = ()         # délimiteurs d'une ligne, avec échappement par « \ »
+    chaines: tuple = ()         # délimiteurs d'une ligne
     longues: tuple = ()         # délimiteurs qui peuvent couvrir plusieurs lignes
     hors_chaine: str = CODE     # le contexte de ce qui n'est ni chaîne ni commentaire
+    echappement: bool = True    # « \ » protège le caractère suivant d'une chaîne
+    neutres: tuple = ()         # ce qui ressemble à un début de commentaire sans en être un
 
 
 C_ = Syntaxe(("//",), (("/*", "*/"),), ('"', "'"))
@@ -37,6 +40,9 @@ SYNTAXES = {
     ".rs": Syntaxe(("//",), (("/*", "*/"),), ('"',)),          # « ' » ouvre aussi une durée de vie
     ".js": Syntaxe(("//",), (("/*", "*/"),), ('"', "'"), ("`",)),
     ".swift": Syntaxe(("//",), (("/*", "*/"),), ('"',), ('"""',)),
+    ".vb": Syntaxe(("'",), (), ('"',), echappement=False),
+    # « ' » marque aussi un type générique ; « (*) » est l'opérateur de multiplication.
+    ".fs": Syntaxe(("//",), (("(*", "*)"),), ('"',), ('"""',), neutres=("(*)",)),
     ".kt": Syntaxe(("//",), (("/*", "*/"),), ('"', "'"), ('"""',)),
     ".php": Syntaxe(("//", "#"), (("/*", "*/"),), ('"', "'")),
     ".rb": Syntaxe(("#",), (("=begin", "=end"),), ('"', "'")),
@@ -51,13 +57,14 @@ for _ext in (".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
 for _ext in (".kts", ".scala", ".groovy"):
     SYNTAXES[_ext] = SYNTAXES[".kt"]
 SYNTAXES[".exs"] = SYNTAXES[".ex"]
+SYNTAXES[".fsx"] = SYNTAXES[".fsi"] = SYNTAXES[".fs"]
 for _ext in (".java", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs", ".m", ".mm", ".dart"):
     SYNTAXES[_ext] = C_
 
 DOSSIERS_DE_TEST = frozenset({"test", "tests", "__tests__", "spec", "specs", "testdata", "testing", "e2e"})
 NOM_DE_TEST = re.compile(
     r"^(?:test_.+\.py|.+_test\.(?:py|go|rb|exs?)|.+_spec\.rb"
-    r"|.+(?:Test|Tests|IT)\.(?:java|kt|scala|groovy|php|cs|swift)"
+    r"|.+(?:Test|Tests|IT)\.(?:java|kt|scala|groovy|php|cs|vb|fs|swift)"
     r"|.+\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs))$")
 
 
@@ -109,64 +116,62 @@ def est_un_nom_de_donnee(ligne, position, extension):
                 and not _RECEVEURS_CRYPTO.match(receveur["receveur"]))
 
 
+@functools.cache
+def _jetons(extension):
+    """Ce qui fait changer d'état hors chaîne et hors commentaire : (motif, {jeton : (genre, fin)})."""
+    syntaxe = SYNTAXES.get(extension, Syntaxe())
+    genres = {}
+    for jeton, genre, fin in ([(t, "l", "") for t in syntaxe.lignes] + [(t, "c", "") for t in syntaxe.neutres]
+                              + [(d, "s", d) for d in syntaxe.longues + syntaxe.chaines]
+                              + [(debut, "m", fin) for debut, fin in syntaxe.blocs]):
+        genres[jeton] = (genre, fin)
+    # Le plus long d'abord : « """ » avant « " », « (*) » avant « (* ».
+    return re.compile("|".join(map(re.escape, sorted(genres, key=len, reverse=True))) or r"(?!)"), genres
+
+
+def _fin_de_chaine(texte, debut, fin, longue, echappement):
+    """La position qui suit une chaîne ouverte juste avant `debut` ; sa ligne la borne si elle n'est pas longue."""
+    i, n = debut, len(texte)
+    while i < n:
+        if echappement and texte[i] == "\\" and i + 1 < n and texte[i + 1] != "\n":
+            i += 2
+        elif texte.startswith(fin, i):
+            return i + len(fin)
+        elif texte[i] == "\n" and not longue:
+            return i
+        else:
+            i += 1
+    return n
+
+
 def masques(texte, extension):
     """Pour chaque ligne, une chaîne de même longueur : « c » hors chaîne et hors
     commentaire, « s » dans une chaîne, « m » dans un commentaire."""
     syntaxe = SYNTAXES.get(extension, Syntaxe())
-    sortie, ligne = [], []
-    etat, fin = "c", ""
-    i, n = 0, len(texte)
-    ouvrants = sorted([(d, "s", d) for d in syntaxe.longues + syntaxe.chaines]
-                      + [(debut, "b", f) for debut, f in syntaxe.blocs], key=lambda o: -len(o[0]))
+    motif, genres = _jetons(extension)
+    morceaux, i, n = [], 0, len(texte)
     while i < n:
-        car = texte[i]
-        if car == "\n":
-            sortie.append("".join(ligne))
-            ligne = []
-            if etat == "s" and fin not in syntaxe.longues:
-                etat = "c"      # une chaîne d'une ligne non fermée s'arrête là
-            elif etat == "l":
-                etat = "c"
-            i += 1
-            continue
-        if etat == "c":
-            if any(texte.startswith(t, i) for t in syntaxe.lignes):
-                etat = "l"
-                ligne.append("m")
-                i += 1
-                continue
-            ouvrant = next((o for o in ouvrants if texte.startswith(o[0], i)), None)
-            if ouvrant:
-                debut, genre, fin = ouvrant
-                etat = "s" if genre == "s" else "b"
-                ligne.extend(("s" if genre == "s" else "m") * len(debut))
-                i += len(debut)
-                continue
-            ligne.append("c")
-            i += 1
-        elif etat == "l":
-            ligne.append("m")
-            i += 1
-        elif etat == "b":
-            if texte.startswith(fin, i):
-                ligne.extend("m" * len(fin))
-                i += len(fin)
-                etat = "c"
-            else:
-                ligne.append("m")
-                i += 1
-        else:   # dans une chaîne
-            if car == "\\" and i + 1 < n and texte[i + 1] != "\n":
-                ligne.extend("ss")
-                i += 2
-            elif texte.startswith(fin, i):
-                ligne.extend("s" * len(fin))
-                i += len(fin)
-                etat = "c"
-            else:
-                ligne.append("s")
-                i += 1
-    sortie.append("".join(ligne))
+        m = motif.search(texte, i)
+        if m is None:
+            break
+        morceaux.append("c" * (m.start() - i))
+        genre, fin = genres[m[0]]
+        if genre == "c":
+            suite = m.end()
+        elif genre == "s":
+            suite = _fin_de_chaine(texte, m.end(), fin, fin in syntaxe.longues, syntaxe.echappement)
+        else:
+            trouvee = texte.find(fin or "\n", m.end())
+            suite = n if trouvee < 0 else trouvee + len(fin)
+        morceaux.append(("m" if genre == "l" else genre) * (suite - m.start()))
+        i = suite
+    morceaux.append("c" * (n - i))
+    masque = "".join(morceaux)
+    # Le même découpage en lignes que le texte.
+    sortie, debut = [], 0
+    for ligne in texte.split("\n"):
+        sortie.append(masque[debut:debut + len(ligne)])
+        debut += len(ligne) + 1
     return sortie
 
 

@@ -26,6 +26,11 @@ TYPES_DOTNET = ("RSA", "RSACng", "RSAOpenSsl", "RSACryptoServiceProvider", "ECDs
                 "SHA1Managed", "SHA1CryptoServiceProvider", "TripleDES", "TripleDESCryptoServiceProvider", "DES",
                 "DESCryptoServiceProvider")
 
+# De même pour « import CryptoKit » en Swift, et pour Swift Crypto qui reprend ses noms.
+TYPES_SWIFT = ("P256", "P384", "P521", "Curve25519", "MLKEM768", "MLKEM1024", "MLDSA65", "MLDSA87",
+               "XWingMLKEM768X25519", "Insecure", "_RSA")
+MODULES_SWIFT = ("CryptoKit", "Crypto", "CryptoExtras", "_CryptoExtras")
+
 _PY_IMPORT = re.compile(r"^\s*import\s+(?P<liste>[\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*)")
 _PY_FROM = re.compile(r"^\s*from\s+(?P<module>[\w.]+)\s+import\s+\(?(?P<liste>[\w\s,]+)")
 _GO_SEUL = re.compile(r"^\s*import\s+(?:(?P<alias>[\w.]+)\s+)?\"(?P<module>[^\"]+)\"")
@@ -111,10 +116,14 @@ def noms_lies(lignes, extension):
             cle = m and imports.bibliotheque(imports.RUBY, m["module"])
             if cle:
                 _lier(noms, cle, *NOMS_RUBY.get(m["module"], ()))
-        elif langage == imports.CSHARP:
-            m = imports.MOTIFS[imports.CSHARP][0].match(ligne)
-            if m and m["module"] == "System.Security.Cryptography":
+        elif langage in imports.DOTNET:
+            m = imports.MOTIFS[langage][0].match(ligne)
+            if m and "System.Security.Cryptography" in re.split(r"\s*,\s*", m["module"]):
                 _lier(noms, "dotnet-crypto", *TYPES_DOTNET)
+        elif langage == imports.SWIFT:
+            m = imports.MOTIFS[imports.SWIFT][0].match(ligne)
+            if m and m["module"] in MODULES_SWIFT:
+                _lier(noms, imports.bibliotheque(imports.SWIFT, m["module"]), *TYPES_SWIFT)
     return noms
 
 

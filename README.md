@@ -16,7 +16,7 @@ Il fonctionne chez l'éditeur, sur sa machine :
 Depuis le dossier du dépôt :
 
 ```
-docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.5 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
+docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.6 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
 ```
 
 Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relisez-le, puis déposez-le dans votre espace Vigie.
@@ -24,7 +24,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.5.0
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.6.0
 vigie-collecteur . --sortie cbom.json
 ```
 
@@ -33,7 +33,7 @@ vigie-collecteur . --sortie cbom.json
 Chaque image publiée est signée avec cosign, sans clé (Sigstore), par le workflow `publier.yml` de ce dépôt :
 
 ```
-cosign verify ghcr.io/ccrete27/vigie-collecteur:0.5 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ccrete27/vigie-collecteur:0.6 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Ce qui est relevé
@@ -41,8 +41,8 @@ cosign verify ghcr.io/ccrete27/vigie-collecteur:0.5 --certificate-identity-regex
 | Quoi | Comment |
 |---|---|
 | Dépendances | `package-lock.json`, `npm-shrinkwrap.json`, `Cargo.lock`, `go.mod` (et la bibliothèque standard de Go), `requirements*.txt` (versions exactes), `poetry.lock`, `uv.lock`, `Pipfile.lock`, `composer.lock`, `Gemfile.lock`, `gradle.lockfile`, `yarn.lock`, `pnpm-lock.yaml`, `packages.lock.json` (NuGet), `pom.xml` et `dependances-maven.txt` (Maven, voir plus bas) |
-| Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), C#, PHP, Ruby |
-| Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, courbes elliptiques sans usage précisé, X25519MLKEM768, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
+| Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), C#, VB.NET et F#, Swift, PHP, Ruby |
+| Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, courbes elliptiques sans usage précisé, X25519MLKEM768, X-Wing, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
 | Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature. Un fichier d'au moins 20 certificats (`ca-bundle.crt`) est tenu pour un magasin d'autorités : il est signalé, ses certificats ne sont pas listés |
 | Configuration TLS livrée | nginx, Apache, `openssl.cnf`, `java.security` : versions de TLS, suites de chiffrement, groupes d'échange de clés (voir plus bas) |
 
@@ -125,12 +125,20 @@ Une dépendance déclarée peut n'être jamais chargée, et une bibliothèque st
 | Rust | josekit | `josekit` |
 | Rust | snow (protocole Noise) | `snow` |
 | Rust | hpke (Rust) | `hpke` |
-| C# | Cryptographie de .NET (bibliothèque standard) | `System.Security.Cryptography`, `System.Net.Security` |
-| C# | Microsoft IdentityModel (jetons JWT) | `Microsoft.IdentityModel.Tokens`, `Microsoft.IdentityModel.JsonWebTokens`, `System.IdentityModel.Tokens.Jwt` |
-| C# | Bouncy Castle (.NET) | `Org.BouncyCastle` |
-| C# | NSec (libsodium) | `NSec.Cryptography` |
-| C# | Sodium.Core (libsodium) | `Sodium` |
-| C# | jose-jwt (.NET) | `Jose` |
+| C#, VB.NET, F# | Cryptographie de .NET (bibliothèque standard) | `System.Security.Cryptography`, `System.Net.Security` |
+| C#, VB.NET, F# | Microsoft IdentityModel (jetons JWT) | `Microsoft.IdentityModel.Tokens`, `Microsoft.IdentityModel.JsonWebTokens`, `System.IdentityModel.Tokens.Jwt` |
+| C#, VB.NET, F# | Bouncy Castle (.NET) | `Org.BouncyCastle` |
+| C#, VB.NET, F# | NSec (libsodium) | `NSec.Cryptography` |
+| C#, VB.NET, F# | Sodium.Core (libsodium) | `Sodium` |
+| C#, VB.NET, F# | jose-jwt (.NET) | `Jose` |
+| Swift | OpenSSL (ou une bibliothèque compatible : BoringSSL, LibreSSL) | `OpenSSL` |
+| Swift | Cryptographie d'Apple (CryptoKit, CommonCrypto, Security) | `CryptoKit`, `CommonCrypto`, `Security` |
+| Swift | Swift Crypto | `Crypto`, `CryptoExtras`, `_CryptoExtras` |
+| Swift | Swift Certificates (X.509) | `X509` |
+| Swift | SwiftNIO SSL (BoringSSL) | `NIOSSL` |
+| Swift | CryptoSwift | `CryptoSwift` |
+| Swift | Swift-Sodium (libsodium) | `Sodium`, `Clibsodium` |
+| Swift | JWTKit | `JWTKit` |
 | Java, Kotlin, Scala, Groovy | Java JCA et JSSE (bibliothèque standard) | `javax.crypto`, `java.security`, `javax.net.ssl` |
 | Java, Kotlin, Scala, Groovy | Bouncy Castle | `org.bouncycastle` |
 | C, C++, Objective-C | OpenSSL (ou une bibliothèque compatible : BoringSSL, LibreSSL) | `openssl/` |
@@ -164,7 +172,7 @@ Un import lie des noms : `from cryptography.hazmat.primitives.asymmetric import
 
 Dans le CBOM, la bibliothèque importée fournit l'algorithme : `dependencies` porte `{"ref": "import/<clé>", "provides": ["crypto/algorithme/<algorithme>"]}`, et l'algorithme porte `vigie:appels:<clé>`, le nombre de lignes.
 
-Les noms liés : Python (`import`, `from … import`, avec `as`), Go (chemin ou alias), JavaScript et TypeScript (`require`, `import` par défaut, `* as`, `{ … }`), Rust (`use`, listes `{ … }`, `as`, et la racine du paquet), Java (une classe importée, pas `.*`), PHP (`use`, `as`), Ruby (`OpenSSL`, `RbNaCl`, `JWT`), C# (les types d'algorithmes de `System.Security.Cryptography` : `RSA`, `ECDsa`, `MLKem`…). Une bibliothèque nommée sans import (`openssl_pkey_new(`, `OpenSSL::`, `rsa::`) est rattachée de la même façon. En C et C++, un `#include` ne lie aucun nom : rien n'est rattaché. Une ligne d'import n'est pas un appel ; un algorithme seulement nommé dans un commentaire n'est pas rattaché.
+Les noms liés : Python (`import`, `from … import`, avec `as`), Go (chemin ou alias), JavaScript et TypeScript (`require`, `import` par défaut, `* as`, `{ … }`), Rust (`use`, listes `{ … }`, `as`, et la racine du paquet), Java (une classe importée, pas `.*`), PHP (`use`, `as`), Ruby (`OpenSSL`, `RbNaCl`, `JWT`), C#, VB.NET et F# (les types d'algorithmes de `System.Security.Cryptography` : `RSA`, `ECDsa`, `MLKem`…), Swift (ceux de CryptoKit et de Swift Crypto : `P256`, `Curve25519`, `MLKEM768`…). Une bibliothèque nommée sans import (`openssl_pkey_new(`, `OpenSSL::`, `rsa::`) est rattachée de la même façon. En C et C++, un `#include` ne lie aucun nom : rien n'est rattaché. Une ligne d'import n'est pas un appel ; un algorithme seulement nommé dans un commentaire n'est pas rattaché.
 
 ### Configuration TLS livrée
 
@@ -206,13 +214,13 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 
 Sur un algorithme : `vigie:famille`, `vigie:occurrences`, `vigie:occurrences:<contexte>` et `vigie:appels:<clé>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Sur une configuration TLS : `vigie:preuve` et les `vigie:tls:*` qui ont une valeur. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
 
-Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont sautés : les dépendances se lisent dans les fichiers de verrouillage. Un fichier de plus de 2 Mo n'est pas lu.
+Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont sautés : les dépendances se lisent dans les fichiers de verrouillage. Un paquet du dépôt lui-même (espace de travail, chemin local) n'est pas compté comme une dépendance. Un fichier de plus de 2 Mo n'est pas lu.
 
 ## Limites
 
 La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne rattache un algorithme à sa bibliothèque que sur la ligne même de l'appel (voir plus haut) : un appel indirect, à travers une variable, une fonction ou un autre fichier, n'est pas suivi. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
 
-Ne sont pas encore lus : les dépendances indirectes d'un `pom.xml` sans la liste de Maven, les bibliothèques crypto importées en VB.NET, F# et Swift, une bibliothèque Rust renommée dans `Cargo.toml`, les binaires.
+Ne sont pas encore lus : les dépendances indirectes d'un `pom.xml` sans la liste de Maven, les dépendances d'un projet Swift (`Package.resolved`), une bibliothèque Rust renommée dans `Cargo.toml`, les binaires.
 
 ## Développer
 

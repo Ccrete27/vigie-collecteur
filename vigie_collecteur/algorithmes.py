@@ -41,21 +41,24 @@ def _nomme(nom):
 CATALOGUE = (
     Algorithme("rsa", "RSA", "pke", VULNERABLE,
                (r"\bRSA", r"\bcrypto/rsa\b", r"\brsa\.", r"\brsa::", _nomme("rsa(?:-pss)?"), r"\b[RP]S(?:256|384|512)\b",
-                r"\bOPENSSL_KEYTYPE_RSA\b"), "1.2.840.113549.1.1.1"),
+                r"\bOPENSSL_KEYTYPE_RSA\b", r"\bkSecAttrKeyTypeRSA\b", r"\b_RSA\."), "1.2.840.113549.1.1.1"),
     Algorithme("ecdsa", "ECDSA", "signature", VULNERABLE,
-               (r"\bECDSA", r"\becdsa\b", r"\bcrypto/ecdsa\b", r"\bECDsa", r"\bES(?:256K?|384|512)\b"), "1.2.840.10045.2.1"),
+               (r"\bECDSA", r"\becdsa\b", r"\bcrypto/ecdsa\b", r"\bECDsa", r"\bES(?:256K?|384|512)\b",
+                r"\bP(?:256|384|521)\.Signing\b"), "1.2.840.10045.2.1"),
     Algorithme("ecdh", "ECDH", "key-agree", VULNERABLE,
-               (r"\bECDHE?\b", r"\bECDH_", r"\becdh\b", r"\bcrypto/ecdh\b", r"\bECDiffieHellman")),
+               (r"\bECDHE?\b", r"\bECDH_", r"\becdh\b", r"\bcrypto/ecdh\b", r"\bECDiffieHellman",
+                r"\bP(?:256|384|521)\.KeyAgreement\b")),
     Algorithme("ed25519", "Ed25519", "signature", VULNERABLE,
                # La signature de libsodium (crypto_sign) est Ed25519.
-               (r"\b[Ee][Dd]25519(?:\b|_dalek\b)", r"\bsodium[_.]crypto_sign"), "1.3.101.112"),
+               (r"\b[Ee][Dd]25519(?:\b|_dalek\b)", r"\bsodium[_.]crypto_sign",
+                r"\bCurve25519\.Signing\b"), "1.3.101.112"),
     Algorithme("x25519", "X25519", "key-agree", VULNERABLE,
                # Les échanges de clés de libsodium (crypto_box, crypto_kx, crypto_scalarmult) sont en X25519.
-               (r"\b[Xx]25519(?:\b|_dalek\b)", r"\b[Cc]urve25519\b",
+               (r"\b[Xx]25519(?:\b|_dalek\b)", r"\b[Cc]urve25519\b(?!\.Signing\b)",
                 r"\bsodium[_.]crypto_(?:box|kx|scalarmult(?!_ristretto))"), "1.3.101.110"),
     Algorithme("ec", "Courbe elliptique (usage non précisé)", "unknown", VULNERABLE,
                (r"\bOPENSSL_KEYTYPE_EC\b", r"\bPKey::EC\b", r"\bECCurve\b", r"\bgetInstance\(\s*\"EC\"",
-                r"\b(?:prime256v1|secp256[kr]1|secp384r1|secp521r1)\b", r"\belliptic\.P\d")),
+                r"\b(?:prime256v1|secp256[kr]1|secp384r1|secp521r1)\b", r"\belliptic\.P\d", r"\bkSecAttrKeyTypeEC")),
     Algorithme("dh", "Diffie-Hellman (corps finis)", "key-agree", VULNERABLE,
                (r"\bDH_", r"\bDHE-", r"\b[Dd]iffie[-_]?[Hh]ellman", r"\bffdhe\d",
                 r"\bOPENSSL_KEYTYPE_DH\b", r"\bopenssl_dh_compute_key\b", r"\bPKey::DH\b")),
@@ -64,6 +67,9 @@ CATALOGUE = (
                 r"\bDSACryptoServiceProvider\b", r"\bOPENSSL_KEYTYPE_DSA\b"), "1.2.840.10040.4.1"),
     Algorithme("x25519mlkem768", "X25519MLKEM768", "kem", HYBRIDE,
                (r"X25519MLKEM768", r"x25519mlkem768", r"SecP256r1MLKEM768", r"X25519Kyber768")),
+    # L'extension Swift s'appelle XWingMLKEM768X25519 : ce n'est pas le groupe TLS X25519MLKEM768.
+    Algorithme("x-wing", "X-Wing (ML-KEM-768 et X25519)", "kem", HYBRIDE,
+               (r"(?:\b|_)[Xx][Ww]ing", r"\bX-Wing\b")),
     Algorithme("ml-kem", "ML-KEM", "kem", POST_QUANTIQUE,
                (r"\bML[-_]?KEM", r"\bMLKem", r"\bmlkem", r"\b(?:libcrux_)?ml_kem", r"\b[Kk]yber")),
     Algorithme("ml-dsa", "ML-DSA", "signature", POST_QUANTIQUE,
@@ -119,7 +125,7 @@ def selon_oid(oid):
 
 EXTENSIONS_LUES = frozenset({
     ".py", ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".groovy", ".js", ".jsx", ".ts", ".tsx",
-    ".mjs", ".cjs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs", ".php", ".rb", ".swift",
+    ".mjs", ".cjs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs", ".vb", ".fs", ".fsx", ".fsi", ".php", ".rb", ".swift",
     ".m", ".mm", ".dart", ".ex", ".exs", ".erl", ".conf", ".cnf", ".properties",
 })
 
@@ -131,10 +137,15 @@ def dans_la_ligne(ligne):
     return [cle for cle, motif in MOTIFS if motif.search(ligne)]
 
 
-def positions_dans_la_ligne(ligne):
+def motifs_du_texte(texte):
+    """Les motifs qui servent dans ce fichier : la plupart n'y nomment aucun algorithme, inutile de relire ses lignes."""
+    return tuple((cle, motif) for cle, motif in MOTIFS if motif.search(texte))
+
+
+def positions_dans_la_ligne(ligne, motifs=MOTIFS):
     """Pour chaque clé que nomme la ligne, les positions où elle apparaît."""
     trouvees = {}
-    for cle, motif in MOTIFS:
+    for cle, motif in motifs:
         positions = [m.start() for m in motif.finditer(ligne)]
         if positions:
             trouvees[cle] = positions
