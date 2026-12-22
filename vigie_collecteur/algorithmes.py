@@ -40,11 +40,11 @@ def _nomme(nom):
 
 CATALOGUE = (
     Algorithme("rsa", "RSA", "pke", VULNERABLE,
-               (r"\bRSA", r"\bcrypto/rsa\b", r"\brsa\.", r"\brsa::", _nomme("rsa(?:-pss)?")), "1.2.840.113549.1.1.1"),
+               (r"\bRSA", r"\bcrypto/rsa\b", r"\brsa\.", r"\brsa::", _nomme("rsa(?:-pss)?"), r"\b[RP]S(?:256|384|512)\b"), "1.2.840.113549.1.1.1"),
     Algorithme("ecdsa", "ECDSA", "signature", VULNERABLE,
-               (r"\bECDSA", r"\becdsa\b", r"\bcrypto/ecdsa\b"), "1.2.840.10045.2.1"),
+               (r"\bECDSA", r"\becdsa\b", r"\bcrypto/ecdsa\b", r"\bECDsa", r"\bES(?:256K?|384|512)\b"), "1.2.840.10045.2.1"),
     Algorithme("ecdh", "ECDH", "key-agree", VULNERABLE,
-               (r"\bECDHE?\b", r"\bECDH_", r"\becdh\b", r"\bcrypto/ecdh\b")),
+               (r"\bECDHE?\b", r"\bECDH_", r"\becdh\b", r"\bcrypto/ecdh\b", r"\bECDiffieHellman")),
     Algorithme("ed25519", "Ed25519", "signature", VULNERABLE,
                (r"\b[Ee][Dd]25519\b",), "1.3.101.112"),
     Algorithme("x25519", "X25519", "key-agree", VULNERABLE,

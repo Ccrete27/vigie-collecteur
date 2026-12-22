@@ -2,7 +2,8 @@
 
 Seules les versions exactes sont retenues : un verrou dit ce qui est installé,
 une plage (« >=1.2 ») ne le dit pas. Chaque composant garde le fichier qui le
-déclare.
+déclare. Exception : Maven n'a pas de verrou (`maven.py`), et une dépendance
+sans version connue y garde une version vide.
 """
 import json
 import os
@@ -14,7 +15,7 @@ from urllib.parse import quote
 
 @dataclass(frozen=True, order=True)
 class Composant:
-    type: str      # type purl : npm, cargo, golang, pypi, composer, gem, maven
+    type: str      # type purl : npm, cargo, golang, pypi, composer, gem, maven, nuget
     espace: str
     nom: str
     version: str
@@ -24,7 +25,8 @@ class Composant:
     def purl(self):
         morceaux = [quote(m, safe="") for m in (self.espace.split("/") if self.espace else [])]
         morceaux.append(quote(self.nom, safe=""))
-        return f"pkg:{self.type}/{'/'.join(morceaux)}@{quote(self.version, safe='+')}"
+        version = f"@{quote(self.version, safe='+')}" if self.version else ""
+        return f"pkg:{self.type}/{'/'.join(morceaux)}{version}"
 
     @property
     def nom_complet(self):
@@ -155,6 +157,60 @@ def gradle_lockfile(texte, fichier):
     return vus
 
 
+YARN_ENTETE = re.compile(r'^"?((?:@[^/"@]+/)?[^@"]+)@([^",]*)')
+YARN_VERSION = re.compile(r'^  version:? "?([^"\s]+)"?$')
+YARN_RESOLUTION = re.compile(r'^  resolution: "((?:@[^/"@]+/)?[^@"]+)@npm:([^"]+)"$')
+
+
+def yarn_lock(texte, fichier):
+    """Yarn 1 (« version "1.2.3" ») et Yarn 2 et suivants (« resolution: "nom@npm:1.2.3" »).
+    Un paquet local, d'un dépôt git ou d'une adresse n'a pas de version publiée : il n'est pas retenu."""
+    vus, nom = [], ""
+    moderne = "\n__metadata:" in f"\n{texte}"
+    for ligne in texte.splitlines():
+        if moderne:
+            trouve = YARN_RESOLUTION.match(ligne)
+            if trouve:
+                vus.append(Composant("npm", *_npm(trouve[1]), trouve[2].split("::", 1)[0], fichier))
+        elif ligne and not ligne.startswith((" ", "#")):
+            trouve = YARN_ENTETE.match(ligne)
+            nom = trouve[1] if trouve else ""
+            if trouve and trouve[2].startswith("npm:"):   # alias : « a@npm:b@^1 » installe b
+                nom = trouve[2][4:].rsplit("@", 1)[0] if "@" in trouve[2][5:] else trouve[2][4:]
+            elif trouve and re.match(r"(?:file|link|portal|git|git\+\w+|https?|github):", trouve[2]):
+                nom = ""
+        elif nom:
+            trouve = YARN_VERSION.match(ligne)
+            if trouve:
+                vus.append(Composant("npm", *_npm(nom), trouve[1], fichier))
+    return vus
+
+
+PNPM_CLE = re.compile(r"""^  (['"]?)/?((?:@[^/@]+/)?[^/@'"]+)[@/](\d[^('"_:]*)(?:[(_][^'"]*)?\1:(?:\s*\{\})?$""")
+
+
+def pnpm_lock(texte, fichier):
+    """Les clés de la section « packages » : « nom@1.2.3 » (format 9), « /nom@1.2.3(pair) » (6), « /nom/1.2.3 » (5)."""
+    vus, dans_packages = [], False
+    for ligne in texte.splitlines():
+        if ligne and not ligne.startswith(" "):
+            dans_packages = ligne.startswith("packages:")
+        trouve = dans_packages and PNPM_CLE.match(ligne)
+        if trouve:
+            vus.append(Composant("npm", *_npm(trouve[2]), trouve[3], fichier))
+    return vus
+
+
+def nuget_lock(texte, fichier):
+    """packages.lock.json : par plateforme visée. Un projet de la même solution (« Project ») n'est pas un paquet."""
+    vus = []
+    for paquets in (json.loads(texte).get("dependencies") or {}).values():
+        for nom, infos in paquets.items():
+            if infos.get("type") != "Project" and infos.get("resolved"):
+                vus.append(Composant("nuget", "", nom, str(infos["resolved"]), fichier))
+    return vus
+
+
 LECTEURS = {
     "package-lock.json": package_lock,
     "npm-shrinkwrap.json": package_lock,
@@ -166,6 +222,9 @@ LECTEURS = {
     "composer.lock": composer_lock,
     "Gemfile.lock": gemfile_lock,
     "gradle.lockfile": gradle_lockfile,
+    "yarn.lock": yarn_lock,
+    "pnpm-lock.yaml": pnpm_lock,
+    "packages.lock.json": nuget_lock,
 }
 REQUIREMENTS = re.compile(r"^requirements[\w.-]*\.txt$")
 
@@ -173,3 +232,52 @@ REQUIREMENTS = re.compile(r"^requirements[\w.-]*\.txt$")
 def lecteur(chemin):
     nom = os.path.basename(chemin)
     return LECTEURS.get(nom) or (requirements if REQUIREMENTS.match(nom) else None)
+
+
+# Des fichiers de dépendances que le collecteur ne sait pas lire.
+SANS_LECTEUR = frozenset({"bun.lock", "bun.lockb", "deno.lock", "pubspec.lock", "mix.lock", "Package.resolved",
+                          "Podfile.lock", "packages.config", "conan.lock", "build.sbt"})
+_NODE = ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb")
+_GRADLE = (("gradle.lockfile",), re.compile(r"\b(?:implementation|api|compile|compileOnly|runtimeOnly)\b\s*[('\"]"))
+_NET = (("packages.lock.json",), re.compile(r"<PackageReference\b"))
+# Un manifeste → (les verrous qui le complètent, ce qui montre qu'il déclare des dépendances).
+A_VERROUILLER = {
+    "package.json": (_NODE, re.compile(r'"(?:dependencies|devDependencies)"\s*:\s*\{\s*"')),
+    "Cargo.toml": (("Cargo.lock",), re.compile(r"^\[(?:.+\.)?dependencies", re.MULTILINE)),
+    "composer.json": (("composer.lock",), re.compile(r'"require"\s*:\s*\{')),
+    "Gemfile": (("Gemfile.lock",), re.compile(r"^\s*gem\s", re.MULTILINE)),
+    "pyproject.toml": (("poetry.lock", "uv.lock"),
+                       re.compile(r"^(?:dependencies\s*=\s*\[\s*[\"']|\[tool\.poetry\.dependencies\])", re.MULTILINE)),
+    "build.gradle": _GRADLE, "build.gradle.kts": _GRADLE,
+    ".csproj": _NET, ".fsproj": _NET, ".vbproj": _NET,
+}
+
+
+def _a_verrouiller(chemin):
+    nom = os.path.basename(chemin)
+    cle = nom if nom in A_VERROUILLER else os.path.splitext(nom)[1].lower()
+    return (cle, *A_VERROUILLER[cle]) if cle in A_VERROUILLER else None
+
+
+def non_lus(chemins, lire):
+    """[(fichier, type)] : les dépendances que le dépôt déclare et que le collecteur ne lit pas.
+
+    Un manifeste est couvert par un verrou du même dossier ou d'un dossier parent
+    (espaces de travail). `lire(chemin)` donne le texte du fichier, ou None."""
+    presents, sortie = set(chemins), []
+    for chemin in chemins:
+        nom = os.path.basename(chemin)
+        if nom in SANS_LECTEUR:
+            sortie.append((chemin, nom))
+            continue
+        regle = _a_verrouiller(chemin)
+        if regle is None:
+            continue
+        cle, verrous, declare = regle
+        dossiers = chemin.split("/")[:-1]
+        parents = ["/".join([*dossiers[:n], ""]) if n else "" for n in range(len(dossiers) + 1)]
+        if any(p + v in presents for p in parents for v in verrous):
+            continue
+        if declare.search(lire(chemin) or ""):
+            sortie.append((chemin, cle))
+    return sortie

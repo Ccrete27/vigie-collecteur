@@ -16,7 +16,7 @@ Il fonctionne chez l'éditeur, sur sa machine :
 Depuis le dossier du dépôt :
 
 ```
-docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.3 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
+docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.4 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
 ```
 
 Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relisez-le, puis déposez-le dans votre espace Vigie.
@@ -24,7 +24,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.3.2
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.4.0
 vigie-collecteur . --sortie cbom.json
 ```
 
@@ -33,18 +33,24 @@ vigie-collecteur . --sortie cbom.json
 Chaque image publiée est signée avec cosign, sans clé (Sigstore), par le workflow `publier.yml` de ce dépôt :
 
 ```
-cosign verify ghcr.io/ccrete27/vigie-collecteur:0.3 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ccrete27/vigie-collecteur:0.4 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Ce qui est relevé
 
 | Quoi | Comment |
 |---|---|
-| Dépendances | `package-lock.json`, `npm-shrinkwrap.json`, `Cargo.lock`, `go.mod` (et la bibliothèque standard de Go), `requirements*.txt` (versions exactes), `poetry.lock`, `uv.lock`, `Pipfile.lock`, `composer.lock`, `Gemfile.lock`, `gradle.lockfile` |
+| Dépendances | `package-lock.json`, `npm-shrinkwrap.json`, `Cargo.lock`, `go.mod` (et la bibliothèque standard de Go), `requirements*.txt` (versions exactes), `poetry.lock`, `uv.lock`, `Pipfile.lock`, `composer.lock`, `Gemfile.lock`, `gradle.lockfile`, `yarn.lock`, `pnpm-lock.yaml`, `packages.lock.json` (NuGet), `pom.xml` (Maven, voir plus bas) |
 | Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), PHP, Ruby |
 | Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, X25519MLKEM768, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
 | Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature |
 | Configuration TLS livrée | nginx, Apache, `openssl.cnf`, `java.security` : versions de TLS, suites de chiffrement, groupes d'échange de clés (voir plus bas) |
+
+Un `pom.xml` ne donne que les dépendances directes. Leur version est cherchée dans le fichier, puis dans ses parents présents dans le dépôt ; si un parent ou un BOM extérieur la fixe, la dépendance est relevée sans version. Rien n'est téléchargé.
+
+Des dépendances que le collecteur ne sait pas lire sont signalées à l'écran et dans le CBOM : un format non lu (`bun.lock`, `Package.resolved`, `pubspec.lock`, `packages.config`…), ou un manifeste (`package.json`, `build.gradle`, `.csproj`…) sans fichier de verrouillage dans son dossier ou au-dessus.
+
+RSA et ECDSA sont aussi reconnus sous leurs noms JOSE et COSE (`RS256`, `PS256`, `ES256`, `ES256K`…), ECDSA et ECDH sous ceux de .NET (`ECDsa`, `ECDiffieHellman`).
 
 Chaque occurrence d'algorithme porte son contexte (`additionalContext` de l'occurrence) :
 
@@ -150,6 +156,7 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 | `vigie:tls:toutes-versions` | `oui` quand Apache écrit `SSLProtocol all` |
 | `vigie:tls:groupes` | Groupes d'échange de clés, tels qu'écrits (`X25519MLKEM768`, `prime256v1`…) |
 | `vigie:tls:exclus` | Suites ou algorithmes retirés (`!RC4`, `jdk.tls.disabledAlgorithms`…), sans leur signe |
+| `vigie:dependances-non-lues:<type>` | Sur le document (`metadata.properties`) : nombre de fichiers de dépendances de ce type que le collecteur n'a pas pu lire |
 
 Sur un algorithme : `vigie:famille`, `vigie:occurrences`, `vigie:occurrences:<contexte>` et `vigie:appels:<clé>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Sur une configuration TLS : `vigie:preuve` et les `vigie:tls:*` qui ont une valeur. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
 
@@ -159,7 +166,7 @@ Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont
 
 La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne rattache un algorithme à sa bibliothèque que sur la ligne même de l'appel (voir plus haut) : un appel indirect, à travers une variable, une fonction ou un autre fichier, n'est pas suivi. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
 
-Ne sont pas encore lus : `yarn.lock`, `pnpm-lock.yaml`, `pom.xml` sans fichier de verrouillage Gradle, les binaires.
+Ne sont pas encore lus : les dépendances entraînées par un `pom.xml`, les bibliothèques crypto importées en C#, les binaires.
 
 ## Développer
 
