@@ -145,8 +145,9 @@ def _lire_le_code(inventaire, relatif, extension, texte):
     noms = {nom: cle for nom, cle in appels.noms_lies(lignes, extension).items() if cle in importees} if importees else {}
     noms = {**par_nom, **noms}
     motif = appels.motif(noms)
-    for numero, ligne in enumerate(lignes, 1):
-        trouvees = algorithmes.positions_dans_la_ligne(ligne)
+    motifs = algorithmes.motifs_du_texte(texte)
+    for numero, ligne in enumerate(lignes, 1) if motifs else ():
+        trouvees = algorithmes.positions_dans_la_ligne(ligne, motifs)
         if not trouvees:
             continue
         if masques is None:

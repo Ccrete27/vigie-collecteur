@@ -18,8 +18,9 @@ première ligne du fichier qui nomme la bibliothèque tient alors lieu d'import.
 import re
 from dataclasses import dataclass
 
-PYTHON, JAVASCRIPT, GO, RUST, JAVA, C, PHP, RUBY, CSHARP = (
-    "python", "javascript", "go", "rust", "java", "c", "php", "ruby", "csharp")
+PYTHON, JAVASCRIPT, GO, RUST, JAVA, C, PHP, RUBY, CSHARP, VB, FSHARP, SWIFT = (
+    "python", "javascript", "go", "rust", "java", "c", "php", "ruby", "csharp", "vb", "fsharp", "swift")
+DOTNET = (CSHARP, VB, FSHARP)      # les mêmes espaces de noms, rangés sous CSHARP dans le catalogue
 
 
 @dataclass(frozen=True)
@@ -113,13 +114,26 @@ CATALOGUE = (
                  _modules(JAVA, "javax.crypto", "java.security", "javax.net.ssl")),
     Bibliotheque("bouncy-castle", "Bouncy Castle", "", _modules(JAVA, "org.bouncycastle")),
     Bibliotheque("openssl", "OpenSSL (ou une bibliothèque compatible : BoringSSL, LibreSSL)", "",
-                 _modules(C, "openssl/")),
+                 _modules(C, "openssl/") + _modules(SWIFT, "OpenSSL")),
     Bibliotheque("libsodium", "libsodium", "", _modules(C, "sodium.h", "sodium/")),
     Bibliotheque("mbedtls", "Mbed TLS", "", _modules(C, "mbedtls/", "psa/crypto.h")),
     Bibliotheque("botan", "Botan", "", _modules(C, "botan/")),
     Bibliotheque("wolfssl", "wolfSSL", "", _modules(C, "wolfssl/")),
     Bibliotheque("gnutls", "GnuTLS", "", _modules(C, "gnutls/")),
     Bibliotheque("liboqs", "liboqs (Open Quantum Safe)", "", _modules(C, "oqs/")),
+    Bibliotheque("apple-crypto", "Cryptographie d'Apple (CryptoKit, CommonCrypto, Security)", "",
+                 _modules(SWIFT, "CryptoKit", "CommonCrypto", "Security")),
+    Bibliotheque("swift-crypto", "Swift Crypto", "pkg:swift/github.com/apple/swift-crypto",
+                 _modules(SWIFT, "Crypto", "CryptoExtras", "_CryptoExtras")),
+    Bibliotheque("swift-certificates", "Swift Certificates (X.509)", "pkg:swift/github.com/apple/swift-certificates",
+                 _modules(SWIFT, "X509")),
+    Bibliotheque("swift-nio-ssl", "SwiftNIO SSL (BoringSSL)", "pkg:swift/github.com/apple/swift-nio-ssl",
+                 _modules(SWIFT, "NIOSSL")),
+    Bibliotheque("cryptoswift", "CryptoSwift", "pkg:swift/github.com/krzyzanowskim/CryptoSwift",
+                 _modules(SWIFT, "CryptoSwift")),
+    Bibliotheque("swift-sodium", "Swift-Sodium (libsodium)", "pkg:swift/github.com/jedisct1/swift-sodium",
+                 _modules(SWIFT, "Sodium", "Clibsodium")),
+    Bibliotheque("jwt-kit", "JWTKit", "pkg:swift/github.com/vapor/jwt-kit", _modules(SWIFT, "JWTKit")),
     Bibliotheque("phpseclib", "phpseclib", "pkg:composer/phpseclib/phpseclib", _modules(PHP, "phpseclib3", "phpseclib")),
     Bibliotheque("halite", "Halite (Paragon IE)", "pkg:composer/paragonie/halite", _modules(PHP, "ParagonIE\\Halite")),
     Bibliotheque("defuse-php-encryption", "defuse/php-encryption", "pkg:composer/defuse/php-encryption",
@@ -150,12 +164,15 @@ LANGAGES = {
     ".php": PHP,
     ".rb": RUBY,
     ".cs": CSHARP,
+    ".vb": VB,
+    **dict.fromkeys((".fs", ".fsx", ".fsi"), FSHARP),
+    ".swift": SWIFT,
 }
 
 # Chaque motif capture le mot-clé (groupe « cle ») et le module (groupe « module ») ;
 # le contexte se lit à la position du mot-clé, pas du module, souvent écrit entre guillemets.
 _SEPARATEUR = {PYTHON: ".", JAVASCRIPT: "/", GO: "/", RUST: "::", JAVA: ".", C: "/", PHP: "\\", RUBY: "/",
-               CSHARP: "."}
+               CSHARP: ".", SWIFT: "."}
 MOTIFS = {
     PYTHON: (re.compile(r"^\s*(?P<cle>import)\s+(?P<module>[\w.]+(?:\s*,\s*[\w.]+)*)"),
              re.compile(r"^\s*(?P<cle>from)\s+(?P<module>[\w.]+)\s+import\b")),
@@ -171,6 +188,12 @@ MOTIFS = {
     RUBY: (re.compile(r"^\s*(?P<cle>require)\s*\(?\s*['\"](?P<module>[^'\"]+)['\"]"),),
     # « using (…) » et « using var x = » ouvrent une ressource : ce ne sont pas des imports.
     CSHARP: (re.compile(r"^\s*(?:global\s+)?(?P<cle>using)\s+(?:static\s+|\w+\s*=\s*)?(?:global::)?(?P<module>[\w.]+)\s*;"),),
+    VB: (re.compile(r"^\s*(?P<cle>Imports)\s+(?P<module>(?:\w+\s*=\s*)?[\w.]+(?:\s*,\s*(?:\w+\s*=\s*)?[\w.]+)*)",
+                    re.IGNORECASE),),
+    FSHARP: (re.compile(r"^\s*(?P<cle>open)\s+(?:type\s+)?(?:global\.)?(?P<module>[\w.]+)"),),
+    # « @testable import X », « public import X », « import struct X.Y ».
+    SWIFT: (re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?"
+                       r"(?P<cle>import)\s+(?:(?:struct|class|enum|protocol|typealias|func|let|var)\s+)?(?P<module>\w[\w.]*)"),),
 }
 # Un bloc « import ( … ) » de Go : chaque chemin du bloc est un import.
 BLOC_GO = re.compile(r"^\s*import\s*\($")
@@ -189,6 +212,7 @@ def _couvre(prefixe, module, separateur):
 
 def bibliotheque(langage, module):
     """La clé du catalogue d'un module importé, ou None pour un module hors catalogue."""
+    langage = CSHARP if langage in DOTNET else langage
     separateur = _SEPARATEUR[langage]
     for b in CATALOGUE:
         for langue, prefixe in b.modules:
@@ -224,8 +248,10 @@ def dans_le_texte(lignes, extension):
             continue
         for motif in MOTIFS[langage]:
             for m in motif.finditer(ligne):
-                modules = m["module"].split(",") if langage == PYTHON else [m["module"]]
+                modules = m["module"].split(",") if langage in (PYTHON, VB) else [m["module"]]
                 for module in modules:
+                    if langage == VB:       # « Imports Alias = Global.Espace »
+                        module = re.sub(r"^\s*(?:\w+\s*=\s*)?(?:Global\.)?", "", module, flags=re.IGNORECASE)
                     cle = bibliotheque(langage, module.strip())
                     if cle and module not in du_fichier:
                         trouves.append((cle, numero, (numero, m.start("cle"))))

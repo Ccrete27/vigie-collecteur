@@ -64,14 +64,23 @@ def package_lock(texte, fichier):
     return vus
 
 
+# Un paquet du dépôt lui-même (espace de travail, chemin local) n'est pas une dépendance : son nom peut être
+# celui d'un paquet public, et les failles de l'un ne sont pas celles de l'autre.
 def cargo_lock(texte, fichier):
     return [Composant("cargo", "", p["name"], str(p["version"]), fichier)
-            for p in tomllib.loads(texte).get("package", []) if p.get("name") and p.get("version")]
+            for p in tomllib.loads(texte).get("package", []) if p.get("name") and p.get("version") and p.get("source")]
+
+
+def _local(source):
+    """La source d'un paquet local : `{ editable = "." }` pour uv, `type = "directory"` pour Poetry."""
+    return isinstance(source, dict) and (bool(source.keys() & {"editable", "virtual", "directory"})
+                                         or source.get("type") in ("directory", "file"))
 
 
 def poetry_ou_uv_lock(texte, fichier):
     return [Composant("pypi", "", p["name"], str(p["version"]), fichier)
-            for p in tomllib.loads(texte).get("package", []) if p.get("name") and p.get("version")]
+            for p in tomllib.loads(texte).get("package", [])
+            if p.get("name") and p.get("version") and not _local(p.get("source"))]
 
 
 def pipfile_lock(texte, fichier):
