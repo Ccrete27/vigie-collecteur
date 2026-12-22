@@ -20,6 +20,7 @@ class Inventaire:
     imports_par_contexte: dict = field(default_factory=lambda: defaultdict(int))
     appels: dict = field(default_factory=lambda: defaultdict(int))      # (algorithme, bibliothèque) → nombre de lignes
     certificats: list = field(default_factory=list)                     # [(fichier, infos)]
+    releve_maven: maven.Releve = field(default_factory=maven.Releve)
     autorites: list = field(default_factory=list)                       # [(fichier, nombre)], magasins d'autorités
     tls: list = field(default_factory=list)                             # [tls.Reglage]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
@@ -44,18 +45,21 @@ def _noter_import(inventaire, cle, fichier, ligne, ou):
 
 def collecter(racine):
     inventaire = Inventaire()
-    composants, poms = set(), []
+    composants, poms, listes = set(), [], {}
     chemins = parcours.fichiers(racine)
     for relatif in chemins:
         extension = os.path.splitext(relatif)[1].lower()
         lecteur = manifestes.lecteur(relatif)
-        if os.path.basename(relatif) == maven.NOM:
+        if os.path.basename(relatif) in (maven.NOM, maven.LISTE):
             texte = parcours.lire(racine, relatif)
             if texte is None:
                 inventaire.illisibles.append((relatif, "trop lourd"))
                 continue
             try:
-                poms.append(maven.lire(texte, relatif))
+                if os.path.basename(relatif) == maven.NOM:
+                    poms.append(maven.lire(texte, relatif))
+                else:
+                    listes.update(maven.lire_liste(texte, relatif))
             except ValueError as erreur:
                 inventaire.illisibles.append((relatif, str(erreur)))
         elif lecteur:
@@ -93,7 +97,8 @@ def collecter(racine):
                 inventaire.tls.extend(tls.dans_le_fichier(relatif, texte))
             if extension in algorithmes.EXTENSIONS_LUES:
                 _lire_le_code(inventaire, relatif, extension, texte)
-    inventaire.composants = sorted(composants | maven.composants(poms))
+    inventaire.releve_maven = maven.relever(poms, listes)
+    inventaire.composants = sorted(composants | inventaire.releve_maven.composants)
     inventaire.non_lus = manifestes.non_lus([c for c in chemins if not contexte.est_un_test(c)],
                                             lambda c: parcours.lire(racine, c))
     return inventaire

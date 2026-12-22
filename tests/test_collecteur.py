@@ -246,6 +246,87 @@ class Maven(unittest.TestCase):
                      + dependance("g", "b", "${x}") + "</dependencies>")
         self.assertEqual(self.composants({"pom.xml": boucle}), ["pkg:maven/g/b"])
 
+    # La vraie sortie de maven-dependency-plugin 3.7.0 sur un projet à deux modules.
+    ARBRE = ("fr.ex:app:jar:1.0\n"
+             "+- fr.ex:module:jar:1.0:compile\n"
+             "|  \\- org.bouncycastle:bcpkix-jdk18on:jar:1.78.1:compile\n"
+             "|     +- org.bouncycastle:bcprov-jdk18on:jar:1.78.1:compile\n"
+             "|     \\- org.bouncycastle:bcutil-jdk18on:jar:1.78.1:runtime (optional)\n"
+             "+- org.junit.jupiter:junit-jupiter:jar:5.11.0:test\n"
+             "\\- io.netty:netty-transport-native-epoll:jar:linux-x86_64:4.1.112.Final:provided\n"
+             "   \\- io.netty:netty-common:jar:4.1.112.Final:system\n")
+    TOUTES = ("pkg:maven/io.netty/netty-common@4.1.112.Final",
+              "pkg:maven/io.netty/netty-transport-native-epoll@4.1.112.Final",
+              "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.78.1", "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.78.1",
+              "pkg:maven/org.bouncycastle/bcutil-jdk18on@1.78.1", "pkg:maven/org.junit.jupiter/junit-jupiter@5.11.0")
+
+    def collecter(self, fichiers):
+        with depot(fichiers) as racine:
+            return collecte.collecter(racine)
+
+    def app(self, *dependances):
+        return pom("<groupId>fr.ex</groupId><artifactId>app</artifactId><version>1.0</version><dependencies>"
+                   + "".join(dependances) + "</dependencies>")
+
+    def test_la_liste_de_maven_donne_les_indirectes(self):
+        app = self.app(dependance("org.junit.jupiter", "junit-jupiter", "5.11.0"),
+                       dependance("io.netty", "netty-transport-native-epoll"))
+        module = pom("<groupId>fr.ex</groupId><artifactId>module</artifactId>")
+        for liste in ("app/dependances-maven.txt", "dependances-maven.txt"):      # à côté du pom.xml, ou ailleurs
+            with self.subTest(liste=liste):
+                inventaire = self.collecter({"app/pom.xml": app, "module/pom.xml": module, liste: "\ufeff" + self.ARBRE})
+                self.assertEqual(purls(inventaire.composants), list(self.TOUTES))
+                self.assertEqual({c.fichier for c in inventaire.composants}, {liste})
+                self.assertEqual((inventaire.releve_maven.directes, inventaire.releve_maven.perimees,
+                                  inventaire.releve_maven.inconnues, inventaire.illisibles), ([], [], [], []))
+                self.assertNotIn("Maven :", cli.resume(inventaire))
+
+    def test_plusieurs_projets_dans_une_liste(self):
+        deux = "fr.ex:app:jar:1.0\n\\- a:b:jar:1:compile\nfr.ex:module:pom:tests:1.0\n\\- a:c:jar:2:compile\n"
+        inventaire = self.collecter({"pom.xml": self.app(), "m/pom.xml": pom("<groupId>fr.ex</groupId><artifactId>module</artifactId>"),
+                                     "dependances-maven.txt": deux})
+        self.assertEqual(purls(inventaire.composants), ["pkg:maven/a/b@1", "pkg:maven/a/c@2"])
+
+    def test_un_module_sans_liste_garde_ses_directes(self):
+        inventaire = self.collecter({
+            "app/pom.xml": self.app(), "app/dependances-maven.txt": "fr.ex:app:jar:1.0\n\\- a:b:jar:1:compile\n",
+            "autre/pom.xml": pom("<groupId>fr.ex</groupId><artifactId>autre</artifactId><dependencies>"
+                                 + dependance("c", "d", "2") + "</dependencies>")})
+        self.assertEqual(purls(inventaire.composants), ["pkg:maven/a/b@1", "pkg:maven/c/d@2"])
+        self.assertEqual(inventaire.releve_maven.directes, ["autre/pom.xml"])
+        self.assertEqual(inventaire.releve_maven.perimees, [])
+        resume = cli.resume(inventaire)
+        self.assertIn("seules les dépendances directes sont lues dans 1 pom.xml (ex. autre/pom.xml)", resume)
+        self.assertIn("lancez « mvn dependency:tree -DoutputFile=dependances-maven.txt » à la racine", resume)
+
+    def test_une_liste_perimee_se_dit(self):
+        liste = "fr.ex:app:jar:1.0\n\\- a:b:jar:1:compile\n"
+        for nom, version, perimee in (("b", "1", False), ("b", "", False), ("b", "2", True), ("c", "", True)):
+            with self.subTest(nom=nom, version=version):
+                inventaire = self.collecter({"pom.xml": self.app(dependance("a", nom, version)), "dependances-maven.txt": liste})
+                self.assertEqual(inventaire.releve_maven.perimees, [("dependances-maven.txt", "pom.xml")] if perimee else [])
+                self.assertEqual(inventaire.releve_maven.directes, ["pom.xml"] if perimee else [])
+                self.assertEqual("dependances-maven.txt ne correspond plus à pom.xml" in cli.resume(inventaire), perimee)
+                self.assertIn("pkg:maven/a/b@1", purls(inventaire.composants))
+                if perimee:
+                    self.assertIn(f"pkg:maven/a/{nom}" + (f"@{version}" if version else ""), purls(inventaire.composants))
+
+    def test_une_liste_sans_projet_connu_n_est_pas_lue(self):
+        inventaire = self.collecter({"pom.xml": self.app(), "dependances-maven.txt": "x:y:jar:1\n\\- a:b:jar:1:compile\n"})
+        self.assertEqual(inventaire.composants, [])
+        self.assertEqual(inventaire.releve_maven.inconnues, [("dependances-maven.txt", "x:y")])
+        self.assertIn("aucun pom.xml du dépôt ne décrit x:y", cli.resume(inventaire))
+
+    def test_une_liste_illisible_n_est_jamais_a_moitie_lue(self):
+        for texte in ("", "\n", "\\- a:b:jar:1:compile\n", "fr.ex:app:jar:1.0\n\\- a:b:jar:1:compile\nautre chose\n",
+                      "fr.ex:app:jar:1.0\n\\- (a:b:jar:1:compile - omitted for duplicate)\n",
+                      "\nThe following files have been resolved:\n   a:b:jar:1:compile\n"):
+            with self.subTest(texte=texte):
+                inventaire = self.collecter({"pom.xml": self.app(dependance("c", "d", "2")), "dependances-maven.txt": texte})
+                self.assertEqual(purls(inventaire.composants), ["pkg:maven/c/d@2"])
+                self.assertEqual([f for f, _ in inventaire.illisibles], ["dependances-maven.txt"])
+                self.assertIn("mvn dependency:tree", inventaire.illisibles[0][1])
+
     def test_refuse(self):
         for texte in ('<!DOCTYPE p [<!ENTITY a "b">]><project/>', "<project>", "<autre/>"):
             with self.subTest(texte=texte), self.assertRaises(ValueError):

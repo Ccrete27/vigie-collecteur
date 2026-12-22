@@ -6,6 +6,12 @@ le fait Maven, dans le fichier, puis dans ses parents présents dans le dépôt
 (`<properties>`, `<dependencyManagement>`). Rien n'est téléchargé : une version
 fixée par un parent ou un BOM extérieur au dépôt reste vide, jamais
 inventée.
+
+Les dépendances indirectes, seul Maven sait les calculer. L'éditeur les lui fait
+écrire (`COMMANDE`) dans un fichier par module, `dependances-maven.txt` : ce
+fichier remplace alors les dépendances directes du module, avec les versions que
+Maven a retenues. S'il ne correspond plus au pom.xml, il est signalé et les
+dépendances directes restent.
 """
 import posixpath
 import re
@@ -15,6 +21,13 @@ from dataclasses import dataclass, field
 from .manifestes import Composant
 
 NOM = "pom.xml"
+LISTE = "dependances-maven.txt"
+COMMANDE = f"mvn dependency:tree -DoutputFile={LISTE}"
+# « +- groupe:artefact:type[:classifieur]:version:portée », sous la ligne du projet, sans branche.
+_MOT = r"[\w.+-]+"
+PROJET = re.compile(rf"^({_MOT}):({_MOT}):{_MOT}(?::{_MOT})?:{_MOT}$")
+DEPENDANCE = re.compile(rf"^(?:[|+\\ ][ -] )+({_MOT}):({_MOT}):{_MOT}(?::{_MOT})?:({_MOT})"
+                        r":(?:compile|provided|runtime|test|system)(?:\s+\(.*\))?$")
 PROPRIETE = re.compile(r"\$\{([^${}]+)\}")
 PROFONDEUR_MAX = 20
 
@@ -109,10 +122,44 @@ def _exacte(version):
     return bool(version) and not re.search(r"[$\[\](),\s]", version) and version not in ("LATEST", "RELEASE")
 
 
+def lire_liste(texte, fichier):
+    """{(groupe, artefact) du projet: {(groupe, artefact, version)}}, écrit par `dependency:tree`.
+
+    Lève ValueError sur une ligne inattendue : une liste à moitié lue passerait pour complète."""
+    projets, actuel = {}, None
+    for ligne in texte.lstrip("\ufeff").splitlines():
+        if not ligne.strip():
+            continue
+        projet, dependance = PROJET.match(ligne.rstrip()), DEPENDANCE.match(ligne.rstrip())
+        if projet:
+            actuel = projets.setdefault((projet[1], projet[2]), set())
+        elif dependance and actuel is not None:
+            actuel.add((dependance[1], dependance[2], dependance[3]))
+        else:
+            raise ValueError(f"ce n'est pas la sortie de « {COMMANDE} »")
+    if not projets:
+        raise ValueError(f"vide : relancez « {COMMANDE} »")
+    return {projet: (dependances, fichier) for projet, dependances in projets.items()}
+
+
+@dataclass
+class Releve:
+    composants: set = field(default_factory=set)
+    directes: list = field(default_factory=list)    # les pom.xml dont seules les dépendances directes sont lues
+    perimees: list = field(default_factory=list)    # [(liste, pom.xml)] : la liste ne correspond plus au pom.xml
+    inconnues: list = field(default_factory=list)   # [(liste, projet)] : aucun pom.xml du dépôt ne porte ce nom
+
+
 def composants(poms):
+    return relever(poms, {}).composants
+
+
+def relever(poms, listes):
     """Les dépendances tierces ; version vide si le dépôt ne la donne pas.
 
-    Un module du dépôt n'est pas une dépendance tierce : il est laissé de côté."""
+    Un module du dépôt n'est pas une dépendance tierce : il est laissé de côté.
+    `listes` réunit les résultats de `lire_liste`."""
+    releve = Releve()
     par_fichier = {p.fichier: p for p in poms}
     trouves, lignees = set(), {p.fichier: _lignee(p, par_fichier) for p in poms}
     proprietes = {}
@@ -128,18 +175,33 @@ def composants(poms):
         if p.parent:
             valeurs.setdefault("project.parent.version", p.parent[2])
         proprietes[p.fichier] = valeurs
-    modules = {(_resoudre(proprietes[p.fichier]["project.groupId"], proprietes[p.fichier]), p.artefact) for p in poms}
+    identites = {p.fichier: (_resoudre(proprietes[p.fichier]["project.groupId"], proprietes[p.fichier]), p.artefact)
+                 for p in poms}
+    modules = set(identites.values())
+    releve.inconnues = sorted((fichier, ":".join(projet)) for projet, (_, fichier) in listes.items() if projet not in modules)
     for p in poms:
         valeurs = proprietes[p.fichier]
         gerees = {}
         for ancetre in reversed(lignees[p.fichier]):
             gerees.update({(_resoudre(g, valeurs), _resoudre(a, valeurs)): v for (g, a), v in ancetre.gerees.items()})
+        directes = set()
         for g, a, v in p.dependances:
             g, a = _resoudre(g, valeurs), _resoudre(a, valeurs)
             if (g, a) in modules:
                 continue
             version = _resoudre(v or gerees.get((g, a), ""), valeurs)
             if g and a and "$" not in g + a:
-                trouves.add(Composant("maven", g, a, version if _exacte(version) else "", p.fichier))
+                directes.add((g, a, version if _exacte(version) else ""))
+        resolues, liste = listes.get(identites[p.fichier], (set(), ""))
+        trouves.update(Composant("maven", g, a, v, liste) for g, a, v in resolues if (g, a) not in modules)
+        # Chaque dépendance directe doit être dans la liste, à la même version quand le dépôt la donne.
+        connues = {(g, a) for g, a, _ in resolues}
+        a_jour = all((g, a, v) in resolues if v else (g, a) in connues for g, a, v in directes)
+        if liste and not a_jour:
+            releve.perimees.append((liste, p.fichier))
+        if not a_jour:      # sans liste, aucune dépendance directe n'est dedans
+            trouves.update(Composant("maven", g, a, v, p.fichier) for g, a, v in directes)
+            releve.directes.append(p.fichier)
     versionnes = {(c.espace, c.nom) for c in trouves if c.version}
-    return {c for c in trouves if c.version or (c.espace, c.nom) not in versionnes}
+    releve.composants = {c for c in trouves if c.version or (c.espace, c.nom) not in versionnes}
+    return releve
