@@ -201,8 +201,7 @@ def relever(poms, listes):
             releve.perimees.append((liste, p.fichier))
         if not a_jour:      # sans liste, aucune dépendance directe n'est dedans
             trouves.update(Composant("maven", g, a, v, p.fichier) for g, a, v in directes)
-            if directes:
-                releve.directes.append(p.fichier)
+            releve.directes.append(p.fichier)
     versionnes = {(c.espace, c.nom) for c in trouves if c.version}
     releve.composants = {c for c in trouves if c.version or (c.espace, c.nom) not in versionnes}
     return releve
