@@ -10,8 +10,12 @@ import re
 PEM_CERTIFICAT = re.compile(rb"-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+?)-----END CERTIFICATE-----")
 PEM_CLE_PRIVEE = re.compile(rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")
 EXTENSIONS = frozenset({".pem", ".crt", ".cer", ".der", ".key"})
-# PKCS #12 : chiffré par un mot de passe, contient souvent une clé privée. Jamais ouvert, seulement signalé.
-EXTENSIONS_MAGASIN = frozenset({".p12", ".pfx"})
+# Magasins de clés (PKCS #12, Java, Bouncy Castle) : chiffrés par un mot de passe, ils contiennent souvent
+# une clé privée. Jamais ouverts, seulement signalés.
+EXTENSIONS_MAGASIN = frozenset({".p12", ".pfx", ".jks", ".jceks", ".bks", ".bcfks", ".keystore", ".truststore"})
+# Un fichier d'au moins autant de certificats est un magasin d'autorités publiques (« ca-bundle.crt »),
+# pas les certificats du produit.
+AUTORITES_MIN = 20
 EXTENSIONS_DER = frozenset({".der", ".cer", ".crt"})
 
 

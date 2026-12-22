@@ -101,6 +101,12 @@ def _dependances_manquantes(inventaire):
             for genre, n in sorted(Counter(genre for _, genre in inventaire.non_lus).items())]
 
 
+def _autorites(inventaire):
+    """Les certificats laissés de côté parce qu'ils viennent d'un magasin d'autorités."""
+    total = sum(n for _, n in inventaire.autorites)
+    return [{"name": "vigie:certificats-d-autorites", "value": str(total)}] if total else []
+
+
 def _algorithme(cle, emplacements, total, par_contexte, oid_inconnu="", appels=()):
     if cle in algorithmes.PAR_CLE:
         a = algorithmes.PAR_CLE[cle]
@@ -183,7 +189,7 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
     if version_produit:
         produit_element["version"] = version_produit
     fournisseurs = _fournisseurs(inventaire)
-    manques = _dependances_manquantes(inventaire)
+    manques = _dependances_manquantes(inventaire) + _autorites(inventaire)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",

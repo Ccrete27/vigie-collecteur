@@ -17,7 +17,14 @@ import re
 from . import imports
 
 # Le nom qu'un module lie quand l'import n'en donne pas : Ruby nomme ses modules à part.
-NOMS_RUBY = {"openssl": ("OpenSSL",), "rbnacl": ("RbNaCl",)}
+NOMS_RUBY = {"openssl": ("OpenSSL",), "rbnacl": ("RbNaCl",), "jwt": ("JWT",)}
+# « using System.Security.Cryptography; » rend visibles tous ses types, sans les nommer : ceux des algorithmes
+# du catalogue.
+TYPES_DOTNET = ("RSA", "RSACng", "RSAOpenSsl", "RSACryptoServiceProvider", "ECDsa", "ECDsaCng", "ECDsaOpenSsl",
+                "ECDiffieHellman", "ECDiffieHellmanCng", "ECDiffieHellmanOpenSsl", "DSA", "DSACng",
+                "DSACryptoServiceProvider", "MLKem", "MLDsa", "SlhDsa", "MD5", "MD5CryptoServiceProvider", "SHA1",
+                "SHA1Managed", "SHA1CryptoServiceProvider", "TripleDES", "TripleDESCryptoServiceProvider", "DES",
+                "DESCryptoServiceProvider")
 
 _PY_IMPORT = re.compile(r"^\s*import\s+(?P<liste>[\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*)")
 _PY_FROM = re.compile(r"^\s*from\s+(?P<module>[\w.]+)\s+import\s+\(?(?P<liste>[\w\s,]+)")
@@ -104,6 +111,10 @@ def noms_lies(lignes, extension):
             cle = m and imports.bibliotheque(imports.RUBY, m["module"])
             if cle:
                 _lier(noms, cle, *NOMS_RUBY.get(m["module"], ()))
+        elif langage == imports.CSHARP:
+            m = imports.MOTIFS[imports.CSHARP][0].match(ligne)
+            if m and m["module"] == "System.Security.Cryptography":
+                _lier(noms, "dotnet-crypto", *TYPES_DOTNET)
     return noms
 
 

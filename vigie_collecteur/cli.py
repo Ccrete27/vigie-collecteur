@@ -44,6 +44,8 @@ def resume(inventaire):
                    if a.famille == famille and inventaire.totaux.get(a.cle)]
         lignes.append(f"{titre} : {', '.join(trouves) if trouves else 'aucun'}")
     lignes.append(f"Certificats : {len(inventaire.certificats)}")
+    for fichier, nombre in inventaire.autorites:
+        lignes.append(f"  Magasin d'autorités laissé de côté : {fichier} ({nombre} certificats)")
     lignes.append(f"Configurations TLS : {len(inventaire.tls)}")
     for r in inventaire.tls:
         versions = ", ".join(r.versions) or "non écrites"

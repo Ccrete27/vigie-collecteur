@@ -9,14 +9,14 @@ Il fonctionne chez l'éditeur, sur sa machine :
 - il n'exécute rien de ce qu'il lit ;
 - le CBOM ne contient aucune ligne de code, seulement des noms de fichiers et des numéros de ligne ;
 - une clé privée trouvée dans le dépôt n'est pas lue : elle est signalée à l'écran, et n'entre pas dans le CBOM ;
-- un magasin de clés (`.p12`, `.pfx`) n'est pas ouvert : il est signalé à l'écran, et ses certificats manquent au CBOM. Pour les inventorier, exportez-les sans la clé dans un fichier `.pem`.
+- un magasin de clés (`.p12`, `.pfx`, `.jks`, `.jceks`, `.bks`, `.bcfks`, `.keystore`, `.truststore`) n'est pas ouvert : il est signalé à l'écran, et ses certificats manquent au CBOM. Pour les inventorier, exportez-les sans la clé dans un fichier `.pem`.
 
 ## Lancer le collecteur
 
 Depuis le dossier du dépôt :
 
 ```
-docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.4 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
+docker run --rm --network none --read-only -v "$PWD:/src:ro" ghcr.io/ccrete27/vigie-collecteur:0.5 /src --produit "Mon produit" --version-produit 2.4 > cbom.json
 ```
 
 Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relisez-le, puis déposez-le dans votre espace Vigie.
@@ -24,7 +24,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.4.0
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.5.0
 vigie-collecteur . --sortie cbom.json
 ```
 
@@ -33,7 +33,7 @@ vigie-collecteur . --sortie cbom.json
 Chaque image publiée est signée avec cosign, sans clé (Sigstore), par le workflow `publier.yml` de ce dépôt :
 
 ```
-cosign verify ghcr.io/ccrete27/vigie-collecteur:0.4 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ccrete27/vigie-collecteur:0.5 --certificate-identity-regexp '^https://github.com/Ccrete27/vigie-collecteur/.github/workflows/publier.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Ce qui est relevé
@@ -41,16 +41,16 @@ cosign verify ghcr.io/ccrete27/vigie-collecteur:0.4 --certificate-identity-regex
 | Quoi | Comment |
 |---|---|
 | Dépendances | `package-lock.json`, `npm-shrinkwrap.json`, `Cargo.lock`, `go.mod` (et la bibliothèque standard de Go), `requirements*.txt` (versions exactes), `poetry.lock`, `uv.lock`, `Pipfile.lock`, `composer.lock`, `Gemfile.lock`, `gradle.lockfile`, `yarn.lock`, `pnpm-lock.yaml`, `packages.lock.json` (NuGet), `pom.xml` (Maven, voir plus bas) |
-| Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), PHP, Ruby |
-| Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, X25519MLKEM768, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
-| Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature |
+| Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), C#, PHP, Ruby |
+| Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, courbes elliptiques sans usage précisé, X25519MLKEM768, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
+| Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature. Un fichier d'au moins 20 certificats (`ca-bundle.crt`) est tenu pour un magasin d'autorités : il est signalé, ses certificats ne sont pas listés |
 | Configuration TLS livrée | nginx, Apache, `openssl.cnf`, `java.security` : versions de TLS, suites de chiffrement, groupes d'échange de clés (voir plus bas) |
 
 Un `pom.xml` ne donne que les dépendances directes. Leur version est cherchée dans le fichier, puis dans ses parents présents dans le dépôt ; si un parent ou un BOM extérieur la fixe, la dépendance est relevée sans version. Rien n'est téléchargé.
 
 Des dépendances que le collecteur ne sait pas lire sont signalées à l'écran et dans le CBOM : un format non lu (`bun.lock`, `Package.resolved`, `pubspec.lock`, `packages.config`…), ou un manifeste (`package.json`, `build.gradle`, `.csproj`…) sans fichier de verrouillage dans son dossier ou au-dessus.
 
-RSA et ECDSA sont aussi reconnus sous leurs noms JOSE et COSE (`RS256`, `PS256`, `ES256`, `ES256K`…), ECDSA et ECDH sous ceux de .NET (`ECDsa`, `ECDiffieHellman`).
+RSA et ECDSA sont aussi reconnus sous leurs noms JOSE et COSE (`RS256`, `PS256`, `ES256`, `ES256K`…), ECDSA et ECDH sous ceux de .NET (`ECDsa`, `ECDiffieHellman`). Les fonctions de libsodium donnent leur algorithme : `crypto_sign` est Ed25519, `crypto_box`, `crypto_kx` et `crypto_scalarmult` sont X25519. Une clé ou une courbe elliptique nommée sans son usage (`KeyPairGenerator.getInstance("EC")`, `OPENSSL_KEYTYPE_EC`, `secp384r1`…) est relevée comme « Courbe elliptique (usage non précisé) » : elle peut servir à signer ou à échanger une clé.
 
 Chaque occurrence d'algorithme porte son contexte (`additionalContext` de l'occurrence) :
 
@@ -62,8 +62,10 @@ Chaque occurrence d'algorithme porte son contexte (`additionalContext` de l'occu
 | `configuration` | Dans un fichier de configuration (`.conf`, `.cnf`, `.properties`), hors commentaire. |
 | `test` | Dans un fichier de test (dossier `test`, `tests`, `spec`, `testdata`… ou nom comme `test_x.py`, `x_test.go`, `x.spec.ts`). |
 | `certificat` | Dans un certificat lu par le collecteur. |
+| `traduction` | Dans une chaîne d'un fichier de textes traduits (`l10n/fr.js`, `lang/pt_BR/auth.php`, `messages_fr.properties`) : un texte affiché, pas un usage. |
+| `nom` | `sha1` ou `md5` qui nomme une donnée dans le code (`fichier.sha1`, `sha1: …`, `:sha1` en Ruby) : une colonne ou un champ, pas un calcul. |
 
-L'analyse est lexicale, langage par langage : rien n'est compilé ni exécuté. Quand un même algorithme apparaît plusieurs fois sur une ligne, le contexte retenu est le plus fort (`code` et `configuration`, puis `chaine`, puis `commentaire`). Au plus 50 emplacements sont gardés par algorithme et par contexte ; les totaux sont complets.
+L'analyse est lexicale, langage par langage : rien n'est compilé ni exécuté. Quand un même algorithme apparaît plusieurs fois sur une ligne, le contexte retenu est le plus fort (`code` et `configuration`, puis `chaine`, `nom`, `traduction`, `commentaire`). Au plus 50 emplacements sont gardés par algorithme et par contexte ; les totaux sont complets.
 
 ### Bibliothèques crypto importées
 
@@ -94,6 +96,33 @@ Une dépendance déclarée peut n'être jamais chargée, et une bibliothèque st
 | Rust | aws-lc-rs | `aws_lc_rs` |
 | Rust | sodiumoxide (libsodium) | `sodiumoxide` |
 | Rust | oqs (Open Quantum Safe, Rust) | `oqs` |
+| Rust | rsa (RustCrypto) | `rsa` |
+| Rust | dsa (RustCrypto) | `dsa` |
+| Rust | ecdsa (RustCrypto) | `ecdsa` |
+| Rust | p256 (RustCrypto) | `p256` |
+| Rust | p384 (RustCrypto) | `p384` |
+| Rust | p521 (RustCrypto) | `p521` |
+| Rust | k256 (RustCrypto) | `k256` |
+| Rust | ml-kem (RustCrypto) | `ml_kem` |
+| Rust | ml-dsa (RustCrypto) | `ml_dsa` |
+| Rust | slh-dsa (RustCrypto) | `slh_dsa` |
+| Rust | libcrux-ml-kem | `libcrux_ml_kem` |
+| Rust | libcrux-ml-dsa | `libcrux_ml_dsa` |
+| Rust | ed25519-dalek | `ed25519_dalek` |
+| Rust | x25519-dalek | `x25519_dalek` |
+| Rust | curve25519-dalek | `curve25519_dalek` |
+| Rust | boring (BoringSSL, Rust) | `boring` |
+| Rust | native-tls | `native_tls` |
+| Rust | jsonwebtoken (Rust) | `jsonwebtoken` |
+| Rust | josekit | `josekit` |
+| Rust | snow (protocole Noise) | `snow` |
+| Rust | hpke (Rust) | `hpke` |
+| C# | Cryptographie de .NET (bibliothèque standard) | `System.Security.Cryptography`, `System.Net.Security` |
+| C# | Microsoft IdentityModel (jetons JWT) | `Microsoft.IdentityModel.Tokens`, `Microsoft.IdentityModel.JsonWebTokens`, `System.IdentityModel.Tokens.Jwt` |
+| C# | Bouncy Castle (.NET) | `Org.BouncyCastle` |
+| C# | NSec (libsodium) | `NSec.Cryptography` |
+| C# | Sodium.Core (libsodium) | `Sodium` |
+| C# | jose-jwt (.NET) | `Jose` |
 | Java, Kotlin, Scala, Groovy | Java JCA et JSSE (bibliothèque standard) | `javax.crypto`, `java.security`, `javax.net.ssl` |
 | Java, Kotlin, Scala, Groovy | Bouncy Castle | `org.bouncycastle` |
 | C, C++, Objective-C | OpenSSL (ou une bibliothèque compatible : BoringSSL, LibreSSL) | `openssl/` |
@@ -106,10 +135,18 @@ Une dépendance déclarée peut n'être jamais chargée, et une bibliothèque st
 | PHP | phpseclib | `phpseclib3`, `phpseclib` |
 | PHP | Halite (Paragon IE) | `ParagonIE\Halite` |
 | PHP | defuse/php-encryption | `Defuse\Crypto` |
-| Ruby | openssl (Ruby) | `openssl` |
-| Ruby | RbNaCl (libsodium) | `rbnacl` |
+| PHP | firebase/php-jwt | `Firebase\JWT` |
+| PHP | lcobucci/jwt | `Lcobucci\JWT` |
+| PHP | JWT Framework (web-token) | `Jose\Component` |
+| PHP | Extension openssl de PHP | sans import : appel de `openssl_*(` |
+| PHP | Extension sodium de PHP (libsodium) | sans import : appel de `sodium_crypto_*(` |
+| Ruby | openssl (Ruby) | `openssl`, ou sans import `OpenSSL::` |
+| Ruby | RbNaCl (libsodium) | `rbnacl`, ou sans import `RbNaCl::` |
+| Ruby | jwt (Ruby) | `jwt`, ou sans import `JWT.encode`, `JWT.decode` |
 
 Chaque bibliothèque importée devient un composant `library` dont le `bom-ref` commence par `import/`, sans version (la version se lit dans les dépendances déclarées), avec un `purl` quand la bibliothèque a un paquet. Chaque import est une occurrence : fichier, ligne, contexte (`code` ou `test`). Un module est couvert quand il est le module du catalogue ou un de ses sous-modules (`nacl` couvre `nacl.public`, pas `naclx`) ; un chemin qui finit par `/` couvre tout ce qui est en dessous.
+
+PHP, Ruby et Rust se servent d'une bibliothèque sans l'importer : une extension de PHP, une constante que Rails a déjà chargée, un chemin complet de Rust (`rsa::pkcs8::`). La première ligne du fichier qui la nomme tient alors lieu d'import, une seule par fichier. En Rust, un nom que le fichier donne à autre chose (`mod hpke;`, `use openssl::rsa;`) ne compte pas.
 
 Un import ne dit pas quel algorithme la bibliothèque sert, ni que le code qui l'importe est appelé.
 
@@ -119,7 +156,7 @@ Un import lie des noms : `from cryptography.hazmat.primitives.asymmetric import
 
 Dans le CBOM, la bibliothèque importée fournit l'algorithme : `dependencies` porte `{"ref": "import/<clé>", "provides": ["crypto/algorithme/<algorithme>"]}`, et l'algorithme porte `vigie:appels:<clé>`, le nombre de lignes.
 
-Les noms liés : Python (`import`, `from … import`, avec `as`), Go (chemin ou alias), JavaScript et TypeScript (`require`, `import` par défaut, `* as`, `{ … }`), Rust (`use`, listes `{ … }`, `as`, et la racine du paquet), Java (une classe importée, pas `.*`), PHP (`use`, `as`), Ruby (`OpenSSL`, `RbNaCl`). En C et C++, un `#include` ne lie aucun nom : rien n'est rattaché. Une ligne d'import n'est pas un appel ; un algorithme seulement nommé dans un commentaire n'est pas rattaché.
+Les noms liés : Python (`import`, `from … import`, avec `as`), Go (chemin ou alias), JavaScript et TypeScript (`require`, `import` par défaut, `* as`, `{ … }`), Rust (`use`, listes `{ … }`, `as`, et la racine du paquet), Java (une classe importée, pas `.*`), PHP (`use`, `as`), Ruby (`OpenSSL`, `RbNaCl`, `JWT`), C# (les types d'algorithmes de `System.Security.Cryptography` : `RSA`, `ECDsa`, `MLKem`…). Une bibliothèque nommée sans import (`openssl_pkey_new(`, `OpenSSL::`, `rsa::`) est rattachée de la même façon. En C et C++, un `#include` ne lie aucun nom : rien n'est rattaché. Une ligne d'import n'est pas un appel ; un algorithme seulement nommé dans un commentaire n'est pas rattaché.
 
 ### Configuration TLS livrée
 
@@ -145,7 +182,7 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 | `vigie:famille` | `vulnerable` (cassable par l'algorithme de Shor), `post-quantique` (FIPS 203, 204, 205), `hybride`, `faible` (déjà déconseillé), `inconnue` |
 | `vigie:occurrences` | Nombre total de lignes et de certificats où l'algorithme apparaît |
 | `vigie:occurrences:<contexte>` | Le même nombre, pour un contexte du tableau ci-dessus |
-| `vigie:preuve` | Sur une bibliothèque : `import` quand elle vient d'un import du code (absente sur une dépendance déclarée) |
+| `vigie:preuve` | Sur une bibliothèque : `import` quand elle vient d'un import du code, ou d'un usage sans import (absente sur une dépendance déclarée) |
 | `vigie:imports` | Sur une bibliothèque importée : nombre total de lignes qui l'importent |
 | `vigie:imports:<contexte>` | Le même nombre, pour le contexte `code` ou `test` |
 | `vigie:appels:<clé>` | Sur un algorithme : nombre de lignes qui l'appellent à travers la bibliothèque importée `<clé>` |
@@ -156,6 +193,7 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 | `vigie:tls:toutes-versions` | `oui` quand Apache écrit `SSLProtocol all` |
 | `vigie:tls:groupes` | Groupes d'échange de clés, tels qu'écrits (`X25519MLKEM768`, `prime256v1`…) |
 | `vigie:tls:exclus` | Suites ou algorithmes retirés (`!RC4`, `jdk.tls.disabledAlgorithms`…), sans leur signe |
+| `vigie:certificats-d-autorites` | Sur le document : nombre de certificats laissés de côté parce qu'ils viennent d'un magasin d'autorités |
 | `vigie:dependances-non-lues:<type>` | Sur le document (`metadata.properties`) : nombre de fichiers de dépendances de ce type que le collecteur n'a pas pu lire |
 
 Sur un algorithme : `vigie:famille`, `vigie:occurrences`, `vigie:occurrences:<contexte>` et `vigie:appels:<clé>`. Sur une bibliothèque importée : `vigie:preuve`, `vigie:imports` et `vigie:imports:<contexte>`. Sur une configuration TLS : `vigie:preuve` et les `vigie:tls:*` qui ont une valeur. Toutes les valeurs sont des chaînes, comme le veut CycloneDX.
@@ -166,7 +204,7 @@ Les dossiers `node_modules`, `vendor`, `.venv`, `target`, `dist` et `build` sont
 
 La recherche d'algorithmes repose sur des motifs. Le contexte sépare les mentions dans les commentaires, les chaînes et les tests, mais une occurrence dans le code ne prouve pas que ce code est appelé. Le collecteur ne voit pas un algorithme choisi par une bibliothèque sans être nommé dans le code, et il ne rattache un algorithme à sa bibliothèque que sur la ligne même de l'appel (voir plus haut) : un appel indirect, à travers une variable, une fonction ou un autre fichier, n'est pas suivi. C'est pourquoi le CBOM est relu par l'éditeur, puis par Vigie, avant toute conclusion.
 
-Ne sont pas encore lus : les dépendances entraînées par un `pom.xml`, les bibliothèques crypto importées en C#, les binaires.
+Ne sont pas encore lus : les dépendances entraînées par un `pom.xml`, les bibliothèques crypto importées en VB.NET, F# et Swift, une bibliothèque Rust renommée dans `Cargo.toml`, les binaires.
 
 ## Développer
 
