@@ -121,6 +121,16 @@ class Algorithmes(unittest.TestCase):
         self.cas("ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:DHE-RSA-AES128;", ["ecdh", "ecdsa", "dh", "rsa"])
         self.cas("DSA_generate_parameters_ex(dsa, 2048)", ["dsa"])
 
+    def test_reconnait_un_nom_en_minuscules_entre_guillemets(self):
+        """Node nomme le type de clé par une chaîne : generateKeyPair('rsa', …) (0.3.2)."""
+        self.cas("await generateKeyPairAsync('rsa', {", ["rsa"])
+        self.cas('generateKeyPairSync("rsa-pss", options)', ["rsa"])
+        self.cas("generateKeyPair(`rsa`, options)", ["rsa"])
+        self.cas("generateKeyPairSync('dsa', options)", ["dsa"])
+        self.cas("rsa = dsa", [])
+        self.cas("cle = 'rsa\"", [])                               # guillemets dépareillés
+        self.cas("nom = 'universa' + 'rsaquo' + 'dsatur'", [])
+
     def test_ne_confond_pas(self):
         self.cas("ML-DSA-44 et SLH-DSA", ["ml-dsa", "slh-dsa"])   # pas DSA
         self.cas("ECDSA_sign(...)", ["ecdsa"])                    # pas DSA
@@ -626,6 +636,22 @@ class Collecte(unittest.TestCase):
         with depot({"a.cer": der, "b.key": der}) as racine:
             inventaire = collecte.collecter(racine)
         self.assertEqual([f for f, _ in inventaire.certificats], ["a.cer"])
+
+    def test_generate_key_pair_rattache_a_node(self):
+        with depot({"a.ts": "import { generateKeyPairSync } from 'crypto';\n"
+                            "const k = generateKeyPairSync('rsa', { modulusLength: 2048 });\n"}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(dict(inventaire.usages), {"rsa": [("a.ts", 2, "chaine")]})
+        self.assertEqual(dict(inventaire.appels), {("rsa", "node-crypto"): 1})
+
+    def test_magasin_de_cles_signale_jamais_ouvert(self):
+        pem = (DONNEES / "ec-p256.pem").read_bytes()    # lisible : s'il était ouvert, il serait compté
+        with depot({"a.p12": pem, "b/C.PFX": pem}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(inventaire.magasins, ["a.p12", "b/C.PFX"])
+        self.assertEqual((inventaire.certificats, inventaire.cles_privees, inventaire.illisibles), ([], [], []))
+        self.assertIn("magasin de clés dans le dépôt : b/C.PFX. Il n'a pas été ouvert", cli.resume(inventaire))
+        self.assertNotIn("a.p12", json.dumps(cyclonedx.document(inventaire)))
 
     def test_le_plafond_vaut_par_contexte(self):
         """Des dizaines de mentions en commentaire ne cachent pas l'usage dans le code."""

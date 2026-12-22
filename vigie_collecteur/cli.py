@@ -37,6 +37,8 @@ def resume(inventaire):
         lignes.append(f"  {tls.LIBELLES[r.source]}, {r.fichier} : versions {versions}")
     for fichier in inventaire.cles_privees:
         lignes.append(f"Attention, clé privée dans le dépôt : {fichier}. Elle n'a pas été lue et n'entre pas dans le CBOM.")
+    for fichier in inventaire.magasins:
+        lignes.append(f"Attention, magasin de clés dans le dépôt : {fichier}. Il n'a pas été ouvert, ses certificats ne sont pas dans le CBOM.")
     for fichier, raison in inventaire.illisibles:
         lignes.append(f"Non lu : {fichier} ({raison})")
     lignes.append("Relisez le CBOM avant de le déposer : il ne contient que des noms de fichiers et des numéros de ligne.")
