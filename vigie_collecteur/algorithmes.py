@@ -32,9 +32,15 @@ class Algorithme:
         return 0 if self.famille == VULNERABLE else None
 
 
+def _nomme(nom):
+    """Le nom en minuscules, seul entre guillemets : `generateKeyPair('rsa', …)` de Node.
+    Sans guillemets, `rsa` peut être n'importe quelle variable."""
+    return rf"(?P<_g>['\"`]){nom}(?P=_g)"
+
+
 CATALOGUE = (
     Algorithme("rsa", "RSA", "pke", VULNERABLE,
-               (r"\bRSA", r"\bcrypto/rsa\b", r"\brsa\.", r"\brsa::"), "1.2.840.113549.1.1.1"),
+               (r"\bRSA", r"\bcrypto/rsa\b", r"\brsa\.", r"\brsa::", _nomme("rsa(?:-pss)?")), "1.2.840.113549.1.1.1"),
     Algorithme("ecdsa", "ECDSA", "signature", VULNERABLE,
                (r"\bECDSA", r"\becdsa\b", r"\bcrypto/ecdsa\b"), "1.2.840.10045.2.1"),
     Algorithme("ecdh", "ECDH", "key-agree", VULNERABLE,
@@ -46,7 +52,7 @@ CATALOGUE = (
     Algorithme("dh", "Diffie-Hellman (corps finis)", "key-agree", VULNERABLE,
                (r"\bDH_", r"\bDHE-", r"\b[Dd]iffie[-_]?[Hh]ellman", r"\bffdhe\d")),
     Algorithme("dsa", "DSA", "signature", VULNERABLE,
-               (r"(?<![\w-])DSA(?:\b(?!-\d)|_)", r"\bcrypto/dsa\b"), "1.2.840.10040.4.1"),
+               (r"(?<![\w-])DSA(?:\b(?!-\d)|_)", r"\bcrypto/dsa\b", _nomme("dsa")), "1.2.840.10040.4.1"),
     Algorithme("x25519mlkem768", "X25519MLKEM768", "kem", HYBRIDE,
                (r"X25519MLKEM768", r"x25519mlkem768", r"SecP256r1MLKEM768", r"X25519Kyber768")),
     Algorithme("ml-kem", "ML-KEM", "kem", POST_QUANTIQUE,

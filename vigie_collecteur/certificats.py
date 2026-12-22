@@ -10,6 +10,8 @@ import re
 PEM_CERTIFICAT = re.compile(rb"-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+?)-----END CERTIFICATE-----")
 PEM_CLE_PRIVEE = re.compile(rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")
 EXTENSIONS = frozenset({".pem", ".crt", ".cer", ".der", ".key"})
+# PKCS #12 : chiffré par un mot de passe, contient souvent une clé privée. Jamais ouvert, seulement signalé.
+EXTENSIONS_MAGASIN = frozenset({".p12", ".pfx"})
 EXTENSIONS_DER = frozenset({".der", ".cer", ".crt"})
 
 

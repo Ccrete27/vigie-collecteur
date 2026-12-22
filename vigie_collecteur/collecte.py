@@ -22,6 +22,7 @@ class Inventaire:
     certificats: list = field(default_factory=list)                     # [(fichier, infos)]
     tls: list = field(default_factory=list)                             # [tls.Reglage]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
+    magasins: list = field(default_factory=list)                        # fichiers PKCS #12, jamais ouverts
     illisibles: list = field(default_factory=list)                      # [(fichier, raison)]
 
 
@@ -66,6 +67,8 @@ def collecter(racine):
                 inventaire.illisibles.append((relatif, f"{illisibles} certificat(s) illisible(s)"))
             if cle_privee:
                 inventaire.cles_privees.append(relatif)
+        elif extension in certificats.EXTENSIONS_MAGASIN:
+            inventaire.magasins.append(relatif)
         elif extension in algorithmes.EXTENSIONS_LUES or tls.candidat(relatif):
             texte = parcours.lire(racine, relatif)
             if texte is None:

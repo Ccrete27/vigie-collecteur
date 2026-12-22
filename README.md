@@ -8,7 +8,8 @@ Il fonctionne chez l'éditeur, sur sa machine :
 - il n'ouvre aucune connexion réseau (un test le vérifie, et l'image se lance avec `--network none`) ;
 - il n'exécute rien de ce qu'il lit ;
 - le CBOM ne contient aucune ligne de code, seulement des noms de fichiers et des numéros de ligne ;
-- une clé privée trouvée dans le dépôt n'est pas lue : elle est signalée à l'écran, et n'entre pas dans le CBOM.
+- une clé privée trouvée dans le dépôt n'est pas lue : elle est signalée à l'écran, et n'entre pas dans le CBOM ;
+- un magasin de clés (`.p12`, `.pfx`) n'est pas ouvert : il est signalé à l'écran, et ses certificats manquent au CBOM. Pour les inventorier, exportez-les sans la clé dans un fichier `.pem`.
 
 ## Lancer le collecteur
 
@@ -23,7 +24,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.3.1
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.3.2
 vigie-collecteur . --sortie cbom.json
 ```
 
