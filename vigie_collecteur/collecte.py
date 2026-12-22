@@ -4,7 +4,7 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from . import algorithmes, appels, certificats, contexte, imports, manifestes, parcours, tls
+from . import algorithmes, appels, certificats, contexte, imports, manifestes, maven, parcours, tls
 
 PREUVES_MAX = 50   # emplacements gardés par algorithme et par contexte ; le total est compté à part
 
@@ -23,6 +23,7 @@ class Inventaire:
     tls: list = field(default_factory=list)                             # [tls.Reglage]
     cles_privees: list = field(default_factory=list)                    # fichiers, jamais lus
     magasins: list = field(default_factory=list)                        # fichiers PKCS #12, jamais ouverts
+    non_lus: list = field(default_factory=list)                         # [(fichier, type)], dépendances non lues
     illisibles: list = field(default_factory=list)                      # [(fichier, raison)]
 
 
@@ -42,11 +43,21 @@ def _noter_import(inventaire, cle, fichier, ligne, ou):
 
 def collecter(racine):
     inventaire = Inventaire()
-    composants = set()
-    for relatif in parcours.fichiers(racine):
+    composants, poms = set(), []
+    chemins = parcours.fichiers(racine)
+    for relatif in chemins:
         extension = os.path.splitext(relatif)[1].lower()
         lecteur = manifestes.lecteur(relatif)
-        if lecteur:
+        if os.path.basename(relatif) == maven.NOM:
+            texte = parcours.lire(racine, relatif)
+            if texte is None:
+                inventaire.illisibles.append((relatif, "trop lourd"))
+                continue
+            try:
+                poms.append(maven.lire(texte, relatif))
+            except ValueError as erreur:
+                inventaire.illisibles.append((relatif, str(erreur)))
+        elif lecteur:
             texte = parcours.lire(racine, relatif)
             if texte is None:
                 inventaire.illisibles.append((relatif, "trop lourd"))
@@ -78,7 +89,9 @@ def collecter(racine):
                 inventaire.tls.extend(tls.dans_le_fichier(relatif, texte))
             if extension in algorithmes.EXTENSIONS_LUES:
                 _lire_le_code(inventaire, relatif, extension, texte)
-    inventaire.composants = sorted(composants)
+    inventaire.composants = sorted(composants | maven.composants(poms))
+    inventaire.non_lus = manifestes.non_lus([c for c in chemins if not contexte.est_un_test(c)],
+                                            lambda c: parcours.lire(racine, c))
     return inventaire
 
 

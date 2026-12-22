@@ -8,8 +8,8 @@ import pathlib
 import tempfile
 import unittest
 
-from vigie_collecteur import (algorithmes, appels, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes, parcours,
-                              tls)
+from vigie_collecteur import (algorithmes, appels, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes,
+                              maven, parcours, tls)
 
 DONNEES = pathlib.Path(__file__).parent / "donnees"
 PAQUET = pathlib.Path(cli.__file__).parent
@@ -39,6 +39,18 @@ def certificat_construit(oid_cle, oid_signature, cle_publique):
     spki = tlv(0x30, algo + tlv(0x03, b"\x00" + cle_publique))
     tbs = tlv(0x30, tlv(0xA0, tlv(0x02, b"\x02")) + tlv(0x02, b"\x01") + signature + nom + validite + nom + spki)
     return tlv(0x30, tbs + signature + tlv(0x03, b"\x00" + bytes(16)))
+
+
+def valide_au_schema(test, cbom):
+    try:
+        from cyclonedx.schema import SchemaVersion
+        from cyclonedx.validation.json import JsonStrictValidator
+    except ImportError:
+        if os.environ.get("VIGIE_SCHEMA_OBLIGATOIRE"):
+            raise
+        test.skipTest("cyclonedx-python-lib[json-validation] absent")
+    erreur = JsonStrictValidator(SchemaVersion.V1_6).validate_str(json.dumps(cbom))
+    test.assertIsNone(erreur, erreur)
 
 
 def purls(composants):
@@ -102,6 +114,144 @@ class Manifestes(unittest.TestCase):
         self.assertIsNone(manifestes.lecteur("notes.txt"))
 
 
+    def test_yarn_1(self):
+        texte = ('# yarn lockfile v1\n\n"@noble/curves@^1.0.0", "@noble/curves@^1.4.0":\n  version "1.4.2"\n  resolved "https://r/x"\n\n'
+                 'node-forge@^1.3.1:\n  version "1.3.1"\n  dependencies:\n    version "^9.9.9"\n\n'
+                 'court@npm:vrai@^2.0.0:\n  version "2.1.0"\n\n"autre@npm:@o/n@^3":\n  version "3.0.0"\n\n'
+                 '"local@file:../local":\n  version "0.0.1"\n\n"git@git+https://h/x.git":\n  version "0.0.2"\n')
+        self.assertEqual(purls(manifestes.yarn_lock(texte, "yarn.lock")),
+                         ["pkg:npm/%40noble/curves@1.4.2", "pkg:npm/%40o/n@3.0.0", "pkg:npm/node-forge@1.3.1", "pkg:npm/vrai@2.1.0"])
+
+    def test_yarn_2_et_suivants(self):
+        texte = ('__metadata:\n  version: 8\n\n"@a/b@npm:^1.0.0, @a/b@npm:^1.2.0":\n  version: 1.2.3\n  resolution: "@a/b@npm:1.2.3"\n\n'
+                 '"c@npm:^2":\n  version: 2.0.0\n  resolution: "c@npm:2.0.0::__archiveUrl=https%3A%2F%2Fh"\n\n'
+                 '"app@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "app@workspace:."\n\n'
+                 '"c@patch:c@npm%3A2.0.0#x":\n  version: 2.0.0\n  resolution: "c@patch:c@npm%3A2.0.0#x::version=2.0.0"\n')
+        self.assertEqual(purls(manifestes.yarn_lock(texte, "yarn.lock")), ["pkg:npm/%40a/b@1.2.3", "pkg:npm/c@2.0.0"])
+
+    def test_pnpm(self):
+        texte = ("lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      x:\n        version: 9.9.9\n\npackages:\n\n"
+                 "  '@a/b@1.2.3':\n    resolution: {integrity: z}\n\n  c@2.0.0-rc.1:\n    resolution: {}\n\n"
+                 "  /d@3.0.0(e@1.0.0):\n    dev: true\n\n  /@f/g/4.0.0:\n    dev: true\n\n  /h/5.0.0_e@1.0.0:\n    dev: true\n\n"
+                 "  local@file:../x:\n    dev: true\n\nsnapshots:\n\n  z@7.0.0: {}\n")
+        self.assertEqual(purls(manifestes.pnpm_lock(texte, "pnpm-lock.yaml")),
+                         ["pkg:npm/%40a/b@1.2.3", "pkg:npm/%40f/g@4.0.0", "pkg:npm/c@2.0.0-rc.1", "pkg:npm/d@3.0.0", "pkg:npm/h@5.0.0"])
+
+    def test_nuget(self):
+        texte = json.dumps({"version": 1, "dependencies": {
+            "net10.0": {"BouncyCastle.Cryptography": {"type": "Direct", "requested": "[2.6.2, )", "resolved": "2.6.2"},
+                        "Core": {"type": "Project", "resolved": "1.0.0"}, "Sans": {"type": "Transitive"}},
+            "net9.0": {"Newtonsoft.Json": {"type": "Transitive", "resolved": "13.0.3"}}}})
+        self.assertEqual(purls(manifestes.nuget_lock(texte, "packages.lock.json")),
+                         ["pkg:nuget/BouncyCastle.Cryptography@2.6.2", "pkg:nuget/Newtonsoft.Json@13.0.3"])
+        self.assertIs(manifestes.lecteur("src/packages.lock.json"), manifestes.nuget_lock)
+        self.assertIs(manifestes.lecteur("yarn.lock"), manifestes.yarn_lock)
+        self.assertIs(manifestes.lecteur("pnpm-lock.yaml"), manifestes.pnpm_lock)
+
+
+class NonLus(unittest.TestCase):
+    def non_lus(self, fichiers):
+        return manifestes.non_lus(sorted(fichiers), fichiers.get)
+
+    def test_format_sans_lecteur(self):
+        self.assertEqual(self.non_lus({"a/bun.lock": "", "go.mod": ""}), [("a/bun.lock", "bun.lock")])
+
+    def test_manifeste_sans_verrou(self):
+        cas = {"package.json": '{"devDependencies": {"a": "^1"}}', "Cargo.toml": '[dependencies]\nx = "1"\n',
+               "composer.json": '{"require": {"a/b": "1"}}', "Gemfile": "gem 'rails'\n",
+               "pyproject.toml": '[project]\ndependencies = [\n  "x",\n]\n', "build.gradle": "  implementation 'a:b:1'\n",
+               "build.gradle.kts": 'api("a:b:1")\n'}
+        for nom, texte in cas.items():
+            with self.subTest(nom=nom):
+                self.assertEqual(self.non_lus({f"x/{nom}": texte}), [(f"x/{nom}", nom)])
+        self.assertEqual(self.non_lus({"App/App.csproj": '<PackageReference Include="x" />'}), [("App/App.csproj", ".csproj")])
+
+    def test_manifeste_sans_dependance(self):
+        self.assertEqual(self.non_lus({"package.json": '{"dependencies": {}}', "Cargo.toml": "[package]\n",
+                                       "pyproject.toml": "[tool.ruff]\n", "build.gradle": "plugins {}\n", "A.csproj": "<Project/>"}), [])
+        self.assertEqual(manifestes.non_lus(["package.json"], lambda c: None), [])     # trop lourd
+
+    def test_un_verrou_du_dossier_ou_au_dessus_couvre(self):
+        manifeste = '{"dependencies": {"a": "1"}}'
+        self.assertEqual(self.non_lus({"package.json": manifeste, "p/a/package.json": manifeste, "yarn.lock": ""}), [])
+        self.assertEqual(self.non_lus({"a/package.json": manifeste, "a/package-lock.json": ""}), [])
+        self.assertEqual(self.non_lus({"a/package.json": manifeste, "b/yarn.lock": ""}), [("a/package.json", "package.json")])
+        self.assertEqual(self.non_lus({"package.json": manifeste, "b/yarn.lock": ""}), [("package.json", "package.json")])
+
+
+def pom(corps, espace=' xmlns="http://maven.apache.org/POM/4.0.0"'):
+    return f'<?xml version="1.0"?>\n<project{espace}>{corps}</project>\n'
+
+
+def dependance(groupe, artefact, version=""):
+    version = f"<version>{version}</version>" if version else ""
+    return f"<dependency><groupId>{groupe}</groupId><artifactId>{artefact}</artifactId>{version}</dependency>"
+
+
+class Maven(unittest.TestCase):
+    PARENT = pom("<groupId>fr.ex</groupId><artifactId>parent</artifactId><version>1.0</version>"
+                 "<properties><bc.version>1.${mineure}</bc.version><mineure>80</mineure></properties>"
+                 "<dependencyManagement><dependencies>" + dependance("org.bouncycastle", "bcprov", "${bc.version}")
+                 + dependance("org.x", "jamais", "9") + "</dependencies></dependencyManagement>")
+
+    def composants(self, fichiers):
+        return purls(maven.composants([maven.lire(t, f) for f, t in fichiers.items()]))
+
+    def module(self, dependances, parent="<artifactId>parent</artifactId>", reste=""):
+        return pom(f"<parent><groupId>fr.ex</groupId>{parent}<version>1.0</version></parent><artifactId>module</artifactId>"
+                   f"{reste}<dependencies>{dependances}</dependencies>")
+
+    def test_version_du_fichier(self):
+        texte = pom("<properties><v>2.0</v></properties><dependencies>" + dependance("a", "b", "1.0") + dependance("a", "c", "${v}")
+                    + dependance("a", "plage", "[1.0,2.0)") + dependance("a", "inconnue", "${absente}")
+                    + dependance("${absent}", "d", "1") + "</dependencies>", espace="")
+        self.assertEqual(self.composants({"pom.xml": texte}),
+                         ["pkg:maven/a/b@1.0", "pkg:maven/a/c@2.0", "pkg:maven/a/inconnue", "pkg:maven/a/plage"])
+
+    def test_version_du_parent(self):
+        self.assertEqual(self.composants({"pom.xml": self.PARENT, "m/pom.xml": self.module(dependance("org.bouncycastle", "bcprov"))}),
+                         ["pkg:maven/org.bouncycastle/bcprov@1.80"])
+
+    def test_le_module_l_emporte_sur_le_parent(self):
+        module = self.module(dependance("org.bouncycastle", "bcprov"), reste="<properties><mineure>81</mineure></properties>")
+        self.assertEqual(self.composants({"pom.xml": self.PARENT, "m/pom.xml": module}), ["pkg:maven/org.bouncycastle/bcprov@1.81"])
+
+    def test_un_parent_exterieur_ne_donne_pas_de_version(self):
+        for parent in ("<artifactId>autre</artifactId>", "<artifactId>parent</artifactId><relativePath/>"):
+            with self.subTest(parent=parent):
+                self.assertEqual(self.composants({"pom.xml": self.PARENT,
+                                                  "m/pom.xml": self.module(dependance("org.bouncycastle", "bcprov"), parent)}),
+                                 ["pkg:maven/org.bouncycastle/bcprov"])
+
+    def test_relative_path_vers_un_dossier(self):
+        parent = "<artifactId>parent</artifactId><relativePath>../commun</relativePath>"
+        self.assertEqual(self.composants({"commun/pom.xml": self.PARENT,
+                                          "m/pom.xml": self.module(dependance("org.bouncycastle", "bcprov"), parent)}),
+                         ["pkg:maven/org.bouncycastle/bcprov@1.80"])
+
+    def test_un_module_du_depot_n_est_pas_une_dependance(self):
+        self.assertEqual(self.composants({"pom.xml": self.PARENT, "m/pom.xml": self.module(""),
+                                          "n/pom.xml": self.module(dependance("fr.ex", "module", "1.0"))}), [])
+        module = self.module(dependance("${project.groupId}", "parent", "${project.version}") + dependance("fr.ex", "ailleurs", "${project.version}"))
+        self.assertEqual(self.composants({"pom.xml": self.PARENT, "m/pom.xml": module}), ["pkg:maven/fr.ex/ailleurs@1.0"])
+
+    def test_une_version_connue_ailleurs_suffit(self):
+        module = pom("<artifactId>n</artifactId><dependencies>" + dependance("a", "b") + "</dependencies>")
+        self.assertEqual(self.composants({"m/pom.xml": pom("<artifactId>m</artifactId><dependencies>" + dependance("a", "b", "3") + "</dependencies>"),
+                                          "n/pom.xml": module}), ["pkg:maven/a/b@3"])
+
+    def test_boucles(self):
+        boucle = pom("<parent><groupId>g</groupId><artifactId>a</artifactId><relativePath>pom.xml</relativePath></parent>"
+                     "<artifactId>a</artifactId><properties><x>${y}</x><y>${x}</y></properties><dependencies>"
+                     + dependance("g", "b", "${x}") + "</dependencies>")
+        self.assertEqual(self.composants({"pom.xml": boucle}), ["pkg:maven/g/b"])
+
+    def test_refuse(self):
+        for texte in ('<!DOCTYPE p [<!ENTITY a "b">]><project/>', "<project>", "<autre/>"):
+            with self.subTest(texte=texte), self.assertRaises(ValueError):
+                maven.lire(texte, "pom.xml")
+
+
 class Algorithmes(unittest.TestCase):
     def cas(self, ligne, attendu):
         self.assertEqual(sorted(algorithmes.dans_la_ligne(ligne)), sorted(attendu), ligne)
@@ -130,6 +280,16 @@ class Algorithmes(unittest.TestCase):
         self.cas("rsa = dsa", [])
         self.cas("cle = 'rsa\"", [])                               # guillemets dépareillés
         self.cas("nom = 'universa' + 'rsaquo' + 'dsatur'", [])
+
+    def test_reconnait_les_noms_jose_et_dotnet(self):
+        for nom in ("RS256", "RS384", "RS512", "PS256"):
+            self.cas(f"alg = {nom}", ["rsa"])
+        for nom in ("ES256", "ES256K", "ES384", "ES512"):
+            self.cas(f"alg = {nom}", ["ecdsa"])
+        self.cas("using var cle = ECDsa.Create(courbe);", ["ecdsa"])
+        self.cas("var cle = new ECDsaCng(256);", ["ecdsa"])
+        self.cas("ECDiffieHellman.Create()", ["ecdh"])
+        self.cas("alg = HS256; AES256; ES2560; RS128; XRS256; ES6", [])
 
     def test_ne_confond_pas(self):
         self.cas("ML-DSA-44 et SLH-DSA", ["ml-dsa", "slh-dsa"])   # pas DSA
@@ -666,6 +826,29 @@ class Collecte(unittest.TestCase):
         self.assertEqual(len(inventaire.usages["md5"]), collecte.PREUVES_MAX)
         self.assertEqual(inventaire.totaux["md5"], collecte.PREUVES_MAX + 7)
 
+    def test_dependances_maven_et_non_lues(self):
+        with depot({"pom.xml": pom("<artifactId>a</artifactId><dependencies>" + dependance("g", "avec", "1") + dependance("g", "sans")
+                                   + "</dependencies>"),
+                    "casse/pom.xml": "<project>", "app/build.gradle": "implementation 'a:b:1'\n", "ios/Package.resolved": "{}",
+                    "tests/x/build.gradle": "implementation 'a:b:1'\n", "go.mod": "module m\ngo 1.24\n"}) as racine:
+            inventaire = collecte.collecter(racine)
+        self.assertEqual(purls(inventaire.composants), ["pkg:golang/stdlib@1.24", "pkg:maven/g/avec@1", "pkg:maven/g/sans"])
+        self.assertEqual(inventaire.illisibles, [("casse/pom.xml", "XML illisible")])
+        self.assertEqual(inventaire.non_lus, [("app/build.gradle", "build.gradle"), ("ios/Package.resolved", "Package.resolved")])
+        resume = cli.resume(inventaire)
+        self.assertIn("Dépendances : 3\n  Maven : seules les dépendances directes", resume)
+        self.assertIn("  Maven : 1 sans version, car le dépôt ne la donne pas (ex. pkg:maven/g/sans)", resume)
+        self.assertIn("  Attention, dépendances non lues : 1 build.gradle sans fichier de verrouillage (ex. app/build.gradle)", resume)
+        self.assertIn("  Attention, dépendances non lues : 1 Package.resolved (ex. ios/Package.resolved)", resume)
+        cbom = cyclonedx.document(inventaire)
+        self.assertEqual(cbom["metadata"]["properties"], [
+            {"name": "vigie:dependances-non-lues:Package.resolved", "value": "1"},
+            {"name": "vigie:dependances-non-lues:build.gradle", "value": "1"}])
+        self.assertNotIn("version", next(c for c in cbom["components"] if c["name"] == "sans"))
+        self.assertNotIn("properties", cyclonedx.document(collecte.Inventaire())["metadata"])
+        self.assertNotIn("Maven", cli.resume(collecte.Inventaire()))
+        valide_au_schema(self, cbom)
+
     def test_verrou_illisible_signale(self):
         with depot({"package-lock.json": "{pas du json", "Cargo.lock": "[[package]\n"}) as racine:
             inventaire = collecte.collecter(racine)
@@ -741,15 +924,7 @@ class Document(unittest.TestCase):
         self.assertEqual((bien["name"], bien["cryptoProperties"]["oid"]), ("Algorithme 1.2.3.4", "1.2.3.4"))
 
     def test_conforme_au_schema_cyclonedx_1_6(self):
-        try:
-            from cyclonedx.schema import SchemaVersion
-            from cyclonedx.validation.json import JsonStrictValidator
-        except ImportError:
-            if os.environ.get("VIGIE_SCHEMA_OBLIGATOIRE"):
-                raise
-            self.skipTest("cyclonedx-python-lib[json-validation] absent")
-        erreur = JsonStrictValidator(SchemaVersion.V1_6).validate_str(json.dumps(self.cbom))
-        self.assertIsNone(erreur, erreur)
+        valide_au_schema(self, self.cbom)
 
 
 class DocumentTls(unittest.TestCase):
@@ -812,15 +987,7 @@ class DocumentTls(unittest.TestCase):
         self.assertEqual(cbom["components"][0]["cryptoProperties"]["protocolProperties"], {"type": "tls"})
 
     def test_conforme_au_schema_cyclonedx_1_6(self):
-        try:
-            from cyclonedx.schema import SchemaVersion
-            from cyclonedx.validation.json import JsonStrictValidator
-        except ImportError:
-            if os.environ.get("VIGIE_SCHEMA_OBLIGATOIRE"):
-                raise
-            self.skipTest("cyclonedx-python-lib[json-validation] absent")
-        erreur = JsonStrictValidator(SchemaVersion.V1_6).validate_str(json.dumps(self.cbom))
-        self.assertIsNone(erreur, erreur)
+        valide_au_schema(self, self.cbom)
 
     def test_resume(self):
         resume = cli.resume(self.inventaire)

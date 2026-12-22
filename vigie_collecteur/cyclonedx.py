@@ -5,7 +5,7 @@ Le document ne contient aucune ligne de code : pour chaque usage, seulement le
 fichier et le numéro de ligne.
 """
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from . import __version__, algorithmes, imports, tls
 
@@ -23,7 +23,9 @@ def _bibliotheques(composants):
     sortie = []
     for purl in sorted(par_purl):
         premier = par_purl[purl][0]
-        element = {"type": "library", "bom-ref": purl, "name": premier.nom, "version": premier.version, "purl": purl}
+        element = {"type": "library", "bom-ref": purl, "name": premier.nom, "purl": purl}
+        if premier.version:
+            element["version"] = premier.version
         if premier.espace:
             element["group"] = premier.espace
         element["evidence"] = {"occurrences": [{"location": f} for f in sorted({c.fichier for c in par_purl[purl]})]}
@@ -90,6 +92,13 @@ def _fournisseurs(inventaire):
     for algorithme, bibliotheque in inventaire.appels:
         par_bibliotheque[bibliotheque].add(_ref_algorithme(algorithme))
     return [{"ref": f"import/{b}", "provides": sorted(par_bibliotheque[b])} for b in sorted(par_bibliotheque)]
+
+
+def _dependances_manquantes(inventaire):
+    """Ce que l'inventaire des dépendances n'a pas pu lire : sans cela, un CBOM
+    court passerait pour un produit sans dépendances."""
+    return [{"name": f"vigie:dependances-non-lues:{genre}", "value": str(n)}
+            for genre, n in sorted(Counter(genre for _, genre in inventaire.non_lus).items())]
 
 
 def _algorithme(cle, emplacements, total, par_contexte, oid_inconnu="", appels=()):
@@ -174,6 +183,7 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
     if version_produit:
         produit_element["version"] = version_produit
     fournisseurs = _fournisseurs(inventaire)
+    manques = _dependances_manquantes(inventaire)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
@@ -185,6 +195,7 @@ def document(inventaire, produit="", version_produit="", horodatage="", numero_s
                 "type": "application", "name": "vigie-collecteur", "version": __version__,
                 "externalReferences": [{"type": "vcs", "url": DEPOT_DU_COLLECTEUR}]}]},
             "component": produit_element,
+            **({"properties": manques} if manques else {}),
         },
         "components": (_bibliotheques(inventaire.composants) + _importees(inventaire) + biens + materiaux
                        + certificats + _protocoles(inventaire, usages)),

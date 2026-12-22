@@ -9,11 +9,28 @@ import os
 import sys
 from datetime import UTC, datetime
 
-from . import __version__, algorithmes, collecte, cyclonedx, imports, tls
+from . import __version__, algorithmes, collecte, cyclonedx, imports, manifestes, maven, tls
+
+
+def _dependances(inventaire):
+    """Le nombre de dépendances, et ce qui manque à ce nombre."""
+    lignes = [f"Dépendances : {len({c.purl for c in inventaire.composants})}"]
+    if any(c.fichier.endswith(maven.NOM) for c in inventaire.composants):
+        lignes.append("  Maven : seules les dépendances directes sont dans un pom.xml, pas celles qu'elles entraînent.")
+    sans_version = {c.purl for c in inventaire.composants if not c.version}
+    if sans_version:
+        lignes.append(f"  Maven : {len(sans_version)} sans version, car le dépôt ne la donne pas (ex. {min(sans_version)})")
+    par_type = {}
+    for fichier, genre in inventaire.non_lus:
+        par_type.setdefault(genre, []).append(fichier)
+    for genre, fichiers in sorted(par_type.items()):
+        raison = "" if genre in manifestes.SANS_LECTEUR else " sans fichier de verrouillage"
+        lignes.append(f"  Attention, dépendances non lues : {len(fichiers)} {genre}{raison} (ex. {fichiers[0]})")
+    return lignes
 
 
 def resume(inventaire):
-    lignes = [f"Dépendances : {len(inventaire.composants)}"]
+    lignes = _dependances(inventaire)
     importees = [f"{imports.PAR_CLE[cle].nom} ({inventaire.imports_totaux[cle]})" for cle in sorted(inventaire.imports)]
     lignes.append(f"Bibliothèques crypto importées : {', '.join(importees) if importees else 'aucune'}")
     appels = [f"{algorithmes.PAR_CLE[a].nom} par {imports.PAR_CLE[b].nom} ({n})"
