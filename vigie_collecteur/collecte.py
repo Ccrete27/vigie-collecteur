@@ -98,7 +98,7 @@ def collecter(racine):
             if extension in algorithmes.EXTENSIONS_LUES:
                 _lire_le_code(inventaire, relatif, extension, texte)
     inventaire.releve_maven = maven.relever(poms, listes)
-    inventaire.composants = sorted(composants | inventaire.releve_maven.composants)
+    inventaire.composants = sorted(manifestes.sans_doublons_pip(composants) | inventaire.releve_maven.composants)
     inventaire.non_lus = manifestes.non_lus([c for c in chemins if not contexte.est_un_test(c)],
                                             lambda c: parcours.lire(racine, c))
     return inventaire

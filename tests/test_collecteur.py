@@ -91,11 +91,47 @@ class Manifestes(unittest.TestCase):
                 texte = f'[[package]]\nname = "a"\nversion = "1.0"\nsource = {source}\n'
                 self.assertEqual(len(manifestes.poetry_ou_uv_lock(texte, "uv.lock")), int(garde))
 
-    def test_requirements_ne_garde_que_les_versions_exactes(self):
-        texte = ("cryptography==44.0.1\nrequests[socks]==2.32.3 ; python_version >= '3.9'\n"
-                 "django>=4.2\n# pyopenssl==1.0\n-r autre.txt\npaquet==1.0 \\\n    --hash=sha256:abc\n")
-        self.assertEqual(purls(manifestes.requirements(texte, "requirements.txt")),
-                         ["pkg:pypi/cryptography@44.0.1", "pkg:pypi/paquet@1.0", "pkg:pypi/requests@2.32.3"])
+    def test_requirements_garde_les_versions_exactes(self):
+        texte = ("cryptography==44.0.1\nrequests[socks] == 2.32.3 ; python_version >= '3.9'\n"
+                 "# pyopenssl==1.0\n-r autre.txt\npaquet==1.0 \\\n    --hash=sha256:abc \\\n    --hash=sha256:def\n"
+                 "a===1.0+local  # note\nb<3,==2.1\nc==1.0 --hash=sha256:abc\n")
+        self.assertEqual(purls(manifestes.requirements(texte, "requirements.txt")), [
+            "pkg:pypi/a@1.0+local", "pkg:pypi/b@2.1", "pkg:pypi/c@1.0", "pkg:pypi/cryptography@44.0.1",
+            "pkg:pypi/paquet@1.0", "pkg:pypi/requests@2.32.3"])
+
+    def test_requirements_dit_ce_qui_n_est_pas_fixe(self):
+        # Optime réel : 29 lignes sur 45 disparaissaient, dont cryptography.
+        for ligne, exigence in (("cryptography>=2.5,<49", ">=2.5,<49"), ("cryptography >= 2.5, < 49 ; python_version > '3'", ">=2.5,<49"),
+                                ("cryptography", ""), ("cryptography  # sans version", ""), ("cryptography[ssh]~=44.0", "~=44.0"),
+                                ("cryptography==44.*", "==44.*"), ("cryptography!=43.0", "!=43.0"), ("cryptography (>=2)", ">=2"),
+                                ("cryptography @ git+https://jeton@exemple.fr/c.git", ""),
+                                ("git+https://jeton@exemple.fr/c.git#egg=cryptography", ""),
+                                ("-e git+https://exemple.fr/c.git@v1#egg=cryptography", ""),
+                                ("cryptography>=2 --hash=sha256:abc", ">=2")):
+            with self.subTest(ligne=ligne):
+                self.assertEqual(manifestes.requirements(ligne + "\n", "r.txt"),
+                                 [manifestes.Composant("pypi", "", "cryptography", "", "r.txt", exigence)])
+
+    def test_requirements_ignore_ce_qui_n_est_pas_un_paquet(self):
+        for ligne in ("", "# note", "-r base.txt", "-c contraintes.txt", "-e .", "./local", "dist/a.whl", "a-1.0-py3-none-any.whl",
+                      "--index-url https://jeton@exemple.fr/simple", "https://exemple.fr/a.zip", "Python 3.8 ou plus", "{{ paquets }}"):
+            with self.subTest(ligne=ligne):
+                self.assertEqual(manifestes.requirements(ligne + "\n", "r.txt"), [])
+
+    def test_une_version_fixee_a_cote_remplace_l_exigence(self):
+        def c(nom, version, fichier):
+            return manifestes.Composant("pypi", "", nom, version, fichier)
+        demande = c("Mon_Paquet", "", "svc/requirements.txt")
+        for fixe, reste in ((c("mon-paquet", "1.0", "svc/uv.lock"), False), (c("mon.paquet", "1.0", "uv.lock"), False),
+                            (c("mon-paquet", "1.0", "autre/uv.lock"), True), (c("mon-paquet", "1.0", "sv/uv.lock"), True),
+                            (c("mon-paquet", "1.0", "svc/api/uv.lock"), True), (c("autre", "1.0", "svc/uv.lock"), True),
+                            # Deux lignes d'un même fichier, selon la version de Python : les deux comptent.
+                            (c("mon-paquet", "1.0", "svc/requirements.txt"), True)):
+            with self.subTest(fixe=fixe):
+                self.assertEqual(manifestes.sans_doublons_pip({demande, fixe}), {demande, fixe} if reste else {fixe})
+        maven = manifestes.Composant("maven", "g", "mon-paquet", "", "pom.xml")
+        fixe = c("mon-paquet", "1.0", "uv.lock")
+        self.assertEqual(manifestes.sans_doublons_pip({maven, fixe}), {maven, fixe})
 
     def test_pipfile_lock(self):
         texte = json.dumps({"default": {"pyjwt": {"version": "==2.9.0"}}, "develop": {"x": {"version": "*"}}})
@@ -1185,6 +1221,21 @@ class Collecte(unittest.TestCase):
         self.assertEqual(len(inventaire.usages["md5"]), collecte.PREUVES_MAX)
         self.assertEqual(inventaire.totaux["md5"], collecte.PREUVES_MAX + 7)
 
+    def test_dependances_python_sans_version_exacte(self):
+        with depot({"requirements.txt": "cryptography>=2.5,<49\ndjango\nrequests>=2\n", "requirements-dev.txt": "cryptography>=40\n",
+                    "requirements-installe.txt": "requests==2.32.3\n"}) as racine:
+            inventaire = collecte.collecter(racine)
+        elements = {e["name"]: e for e in cyclonedx.document(inventaire)["components"]}
+        self.assertEqual(elements["cryptography"], {
+            "type": "library", "bom-ref": "pkg:pypi/cryptography", "name": "cryptography", "purl": "pkg:pypi/cryptography",
+            "evidence": {"occurrences": [{"location": "requirements-dev.txt"}, {"location": "requirements.txt"}]},
+            "properties": [{"name": "vigie:exigence", "value": ">=2.5,<49"}, {"name": "vigie:exigence", "value": ">=40"}]})
+        self.assertNotIn("properties", elements["django"])
+        self.assertEqual(elements["requests"]["version"], "2.32.3")
+        resume = cli.resume(inventaire)
+        self.assertIn("  Python : 2 sans version exacte (ex. cryptography", resume)
+        self.assertNotIn("Maven", resume)
+
     def test_dependances_maven_et_non_lues(self):
         with depot({"pom.xml": pom("<artifactId>a</artifactId><dependencies>" + dependance("g", "avec", "1") + dependance("g", "sans")
                                    + "</dependencies>"),
@@ -1197,6 +1248,7 @@ class Collecte(unittest.TestCase):
         resume = cli.resume(inventaire)
         self.assertIn("Dépendances : 3\n  Maven : seules les dépendances directes", resume)
         self.assertIn("  Maven : 1 sans version, car le dépôt ne la donne pas (ex. pkg:maven/g/sans)", resume)
+        self.assertNotIn("Python :", resume)
         self.assertIn("  Attention, dépendances non lues : 1 build.gradle sans fichier de verrouillage (ex. app/build.gradle)", resume)
         self.assertIn("  Attention, dépendances non lues : 1 Package.resolved (ex. ios/Package.resolved)", resume)
         cbom = cyclonedx.document(inventaire)

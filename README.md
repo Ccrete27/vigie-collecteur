@@ -24,7 +24,7 @@ Le résumé s'affiche à l'écran, et le CBOM est écrit dans `cbom.json`. Relis
 Sans Docker, avec Python 3.11 ou plus récent :
 
 ```
-pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.6.0
+pip install git+https://github.com/Ccrete27/vigie-collecteur@v0.6.1
 vigie-collecteur . --sortie cbom.json
 ```
 
@@ -40,7 +40,7 @@ cosign verify ghcr.io/ccrete27/vigie-collecteur:0.6 --certificate-identity-regex
 
 | Quoi | Comment |
 |---|---|
-| Dépendances | `package-lock.json`, `npm-shrinkwrap.json`, `Cargo.lock`, `go.mod` (et la bibliothèque standard de Go), `requirements*.txt` (versions exactes), `poetry.lock`, `uv.lock`, `Pipfile.lock`, `composer.lock`, `Gemfile.lock`, `gradle.lockfile`, `yarn.lock`, `pnpm-lock.yaml`, `packages.lock.json` (NuGet), `pom.xml` et `dependances-maven.txt` (Maven, voir plus bas) |
+| Dépendances | `package-lock.json`, `npm-shrinkwrap.json`, `Cargo.lock`, `go.mod` (et la bibliothèque standard de Go), `requirements*.txt`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `composer.lock`, `Gemfile.lock`, `gradle.lockfile`, `yarn.lock`, `pnpm-lock.yaml`, `packages.lock.json` (NuGet), `pom.xml` et `dependances-maven.txt` (Maven, voir plus bas) |
 | Bibliothèques crypto importées | Les imports du code, pour les seules bibliothèques du catalogue ci-dessous : Python, JavaScript et TypeScript, Go, Rust, Java et Kotlin, C et C++ (`#include`), C#, VB.NET et F#, Swift, PHP, Ruby |
 | Algorithmes | Recherche de motifs dans le code source et les fichiers de configuration : RSA, ECDSA, ECDH, Ed25519, X25519, Diffie-Hellman, DSA, courbes elliptiques sans usage précisé, X25519MLKEM768, X-Wing, ML-KEM, ML-DSA, SLH-DSA, MD5, SHA-1, DES et 3DES, RC4 |
 | Certificats | Fichiers `.pem`, `.crt`, `.cer`, `.der` : algorithme et taille de la clé publique, algorithme de signature. Un fichier d'au moins 20 certificats (`ca-bundle.crt`) est tenu pour un magasin d'autorités : il est signalé, ses certificats ne sont pas listés |
@@ -55,6 +55,12 @@ mvn dependency:tree -DoutputFile=dependances-maven.txt
 ```
 
 Maven écrit un fichier `dependances-maven.txt` dans chaque module. Le collecteur le lit à la place des dépendances directes du module, avec les versions que Maven a retenues. Pour une analyse depuis GitHub ou GitLab, ces fichiers doivent être dans le dépôt. Une liste qui ne correspond plus à son `pom.xml` est signalée, et les dépendances directes restent relevées. Une liste incomplète ou d'un autre format n'est pas lue, et l'écran le dit.
+
+Un `requirements.txt` ne fixe pas toujours les versions. Une ligne comme `cryptography>=2.5,<49`, ou un nom seul, est relevée sans version, avec ce qu'elle demande (`vigie:exigence`) : le collecteur ne devine pas ce qui est installé. Si un autre fichier du même dossier ou d'un dossier parent fixe la version (`uv.lock`, `poetry.lock`, un autre `requirements*.txt`), c'est elle qui est retenue. Pour donner les versions installées, et les dépendances indirectes, écrivez-les depuis l'environnement du produit, à côté du premier fichier :
+
+```
+pip freeze > requirements-installe.txt
+```
 
 Des dépendances que le collecteur ne sait pas lire sont signalées à l'écran et dans le CBOM : un format non lu (`bun.lock`, `Package.resolved`, `pubspec.lock`, `packages.config`…), ou un manifeste (`package.json`, `build.gradle`, `.csproj`…) sans fichier de verrouillage dans son dossier ou au-dessus.
 
@@ -209,6 +215,7 @@ Ce qui n'a pas de place dans CycloneDX passe par des propriétés `vigie:*`. Ell
 | `vigie:tls:toutes-versions` | `oui` quand Apache écrit `SSLProtocol all` |
 | `vigie:tls:groupes` | Groupes d'échange de clés, tels qu'écrits (`X25519MLKEM768`, `prime256v1`…) |
 | `vigie:tls:exclus` | Suites ou algorithmes retirés (`!RC4`, `jdk.tls.disabledAlgorithms`…), sans leur signe |
+| `vigie:exigence` | Sur une dépendance Python sans version : ce que `requirements.txt` demande (`>=2.5,<49`). Une propriété par exigence différente |
 | `vigie:certificats-d-autorites` | Sur le document : nombre de certificats laissés de côté parce qu'ils viennent d'un magasin d'autorités |
 | `vigie:dependances-non-lues:<type>` | Sur le document (`metadata.properties`) : nombre de fichiers de dépendances de ce type que le collecteur n'a pas pu lire |
 
