@@ -2,8 +2,9 @@
 
 Seules les versions exactes sont retenues : un verrou dit ce qui est installé,
 une plage (« >=1.2 ») ne le dit pas. Chaque composant garde le fichier qui le
-déclare. Exception : Maven n'a pas de verrou (`maven.py`), et une dépendance
-sans version connue y garde une version vide.
+déclare. Deux exceptions, où une dépendance sans version connue garde une version
+vide plutôt que de disparaître : Maven, qui n'a pas de verrou (`maven.py`), et
+`requirements.txt`, qui en est un ou non selon la façon dont il est écrit.
 """
 import json
 import os
@@ -20,6 +21,7 @@ class Composant:
     nom: str
     version: str
     fichier: str
+    exigence: str = ""   # ce que le fichier demande quand il ne fixe pas la version : « >=2.5,<49 »
 
     @property
     def purl(self):
@@ -94,16 +96,63 @@ def pipfile_lock(texte, fichier):
     return vus
 
 
-EXIGENCE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9.+!_-]+)\s*(?:[;#].*)?$")
+EXIGENCE = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*(.*)$")
+VERSION_FIXEE = re.compile(r"^===?\s*([A-Za-z0-9.+!_-]+)$")
+COMPARAISON = re.compile(r"^(?:===?|~=|!=|<=?|>=?)\s*[A-Za-z0-9.+!_*-]+$")
+NOM_DANS_L_ADRESSE = re.compile(r"[#&]egg=([A-Za-z0-9._-]+)")
+
+
+def _exigence_pip(ligne, fichier):
+    """Une ligne de requirements.txt → son composant, ou None (option, chemin local, ligne illisible).
+    L'adresse d'un paquet pris ailleurs n'est pas recopiée : elle peut porter un jeton d'accès."""
+    ligne = re.sub(r"(?:^|\s)#.*", "", ligne)
+    ligne = re.split(r"\s--?[a-z]", ligne, maxsplit=1)[0].strip()   # --hash=…, --config-settings=…
+    if "://" in ligne.split("@", 1)[0]:   # « git+https://…#egg=nom », sans nom devant
+        trouve = NOM_DANS_L_ADRESSE.search(ligne)
+        return Composant("pypi", "", trouve[1], "", fichier) if trouve else None
+    trouve = EXIGENCE.match(ligne)
+    if not trouve:
+        return None
+    nom, reste = trouve[1], trouve[2]
+    if nom.lower().endswith((".whl", ".zip", ".gz")):   # un paquet posé dans le dépôt
+        return None
+    if reste.startswith("@"):
+        return Composant("pypi", "", nom, "", fichier)
+    clauses = [c.strip() for c in reste.split(";", 1)[0].strip(" ()").split(",") if c.strip()]
+    if not all(COMPARAISON.match(c) for c in clauses):
+        return None
+    fixees = [f[1] for c in clauses if (f := VERSION_FIXEE.match(c))]
+    if fixees:
+        return Composant("pypi", "", nom, fixees[0], fichier)
+    return Composant("pypi", "", nom, "", fichier, ",".join(re.sub(r"\s+", "", c) for c in clauses))
 
 
 def requirements(texte, fichier):
-    vus = []
-    for ligne in texte.splitlines():
-        trouve = EXIGENCE.match(ligne.split(" \\", 1)[0])
-        if trouve:
-            vus.append(Composant("pypi", "", trouve[1], trouve[2], fichier))
-    return vus
+    """Une ligne qui ne fixe pas la version (« >=1.2 », « ==1.* », le nom seul) donne un composant
+    sans version : le taire ferait passer l'inventaire pour complet."""
+    lignes = re.sub(r"\\\r?\n", " ", texte).splitlines()
+    return [c for ligne in lignes if (c := _exigence_pip(ligne, fichier))]
+
+
+def _nom_pip(nom):
+    return re.sub(r"[-_.]+", "-", nom).lower()
+
+
+def sans_doublons_pip(composants):
+    """Retire un paquet Python sans version quand un autre fichier du même dossier, ou d'un dossier parent,
+    en fixe la version : `requirements.txt` à côté de `uv.lock` ou d'un `requirements` figé."""
+    def dossier(c):
+        return c.fichier.rpartition("/")[0]
+
+    fixes = {}
+    for c in composants:
+        if c.type == "pypi" and c.version:
+            fixes.setdefault(_nom_pip(c.nom), set()).add((dossier(c), c.fichier))
+
+    def fixe_ailleurs(c):
+        return any(fichier != c.fichier and (not d or f"{dossier(c)}/".startswith(f"{d}/"))
+                   for d, fichier in fixes.get(_nom_pip(c.nom), ()))
+    return {c for c in composants if c.type != "pypi" or c.version or not fixe_ailleurs(c)}
 
 
 def go_mod(texte, fichier):

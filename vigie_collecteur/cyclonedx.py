@@ -29,6 +29,9 @@ def _bibliotheques(composants):
         if premier.espace:
             element["group"] = premier.espace
         element["evidence"] = {"occurrences": [{"location": f} for f in sorted({c.fichier for c in par_purl[purl]})]}
+        exigences = sorted({c.exigence for c in par_purl[purl] if c.exigence})
+        if exigences:
+            element["properties"] = [{"name": "vigie:exigence", "value": e} for e in exigences]
         sortie.append(element)
     return sortie
 

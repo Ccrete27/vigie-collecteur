@@ -23,9 +23,14 @@ def _dependances(inventaire):
         lignes.append(f"  Attention, {liste} ne correspond plus à {pom} : relancez la commande Maven.")
     for liste, projet in inventaire.releve_maven.inconnues:
         lignes.append(f"  Attention, {liste} : aucun pom.xml du dépôt ne décrit {projet}, cette liste n'est pas lue.")
-    sans_version = {c.purl for c in inventaire.composants if not c.version}
+    sans_version = {c.purl for c in inventaire.composants if not c.version and c.type == "maven"}
     if sans_version:
         lignes.append(f"  Maven : {len(sans_version)} sans version, car le dépôt ne la donne pas (ex. {min(sans_version)})")
+    non_figes = {c.purl: c for c in inventaire.composants if not c.version and c.type == "pypi"}
+    if non_figes:
+        c = non_figes[min(non_figes)]
+        lignes.append(f"  Python : {len(non_figes)} sans version exacte (ex. {c.nom}{c.exigence}, {c.fichier}). Pour les fixer, écrivez "
+                      "« pip freeze > requirements-installe.txt » à côté, depuis l'environnement du produit")
     par_type = {}
     for fichier, genre in inventaire.non_lus:
         par_type.setdefault(genre, []).append(fichier)
