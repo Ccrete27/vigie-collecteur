@@ -35,9 +35,10 @@ _PY_IMPORT = re.compile(r"^\s*import\s+(?P<liste>[\w.]+(?:\s+as\s+\w+)?(?:\s*,\s
 _PY_FROM = re.compile(r"^\s*from\s+(?P<module>[\w.]+)\s+import\s+\(?(?P<liste>[\w\s,]+)")
 _GO_SEUL = re.compile(r"^\s*import\s+(?:(?P<alias>[\w.]+)\s+)?\"(?P<module>[^\"]+)\"")
 _GO_BLOC = re.compile(r"^\s*(?:(?P<alias>[\w.]+)\s+)?\"(?P<module>[^\"]+)\"")
-_JS_REQUIRE = re.compile(r"(?:const|let|var)\s+(?:(?P<nom>[\w$]+)|\{(?P<liste>[^}]*)\})\s*=\s*require\(\s*['\"](?P<module>[^'\"]+)['\"]")
+_JS_REQUIRE = re.compile(r"(?:const|let|var)\s+(?:(?P<nom>[\w$]+)|\{(?P<liste>[^{}]*)\})\s*=\s*require\(\s*['\"](?P<module>[^'\"]+)['\"]")
 _JS_IMPORT = re.compile(r"\bimport\s+(?:(?P<defaut>[\w$]+)\s*,?\s*)?(?:\*\s*as\s+(?P<espace>[\w$]+))?\s*"
-                        r"(?:\{(?P<liste>[^}]*)\})?\s*from\s*['\"](?P<module>[^'\"]+)['\"]")
+                        r"(?:\{(?P<liste>[^{}]*)\})?\s*from\s*['\"](?P<module>[^'\"]+)['\"]")
+_BLANCS = re.compile(r"\s{2,}")     # une suite d'espaces se partagerait entre plusieurs « \s* », à chaque fois autrement
 _RUST_USE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?(?P<racine>\w+)(?:::(?P<reste>[^;]+))?;")
 _JAVA = re.compile(r"^\s*import\s+(?:static\s+)?(?P<module>[\w.]+?)(?P<tout>\.\*)?\s*;")
 _PHP = re.compile(r"^\s*use\s+(?:function\s+|const\s+)?\\?(?P<module>[\w\\]+)(?:\s+as\s+(?P<alias>\w+))?")
@@ -86,6 +87,7 @@ def noms_lies(lignes, extension):
             if cle:
                 _lier(noms, cle, m["alias"] or m["module"].rsplit("/", 1)[-1])
         elif langage == imports.JAVASCRIPT:
+            ligne = _BLANCS.sub(" ", ligne)
             for motif in (_JS_REQUIRE, _JS_IMPORT):
                 for m in motif.finditer(ligne):
                     cle = imports.bibliotheque(imports.JAVASCRIPT, m["module"])

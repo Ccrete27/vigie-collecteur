@@ -96,6 +96,12 @@ _RECEVEUR = re.compile(r"(?P<receveur>[\w$\])]+)(?:\??\.|->)$")
 _RECEVEURS_CRYPTO = re.compile(r"^(?:\w*(?:hash|hashes|hashlib|digest|digests|crypto|algo|algos|algorithm|algorithms)|md)$",
                                re.IGNORECASE)
 _LIGNE_DE_CALCUL = re.compile(r"digest|hash|hmac|openssl", re.IGNORECASE)
+RECUL_MAX = 200     # ce qu'on relit avant un nom : une ligne de code minifié peut porter des milliers de noms
+
+
+@functools.lru_cache(maxsize=1)
+def _est_une_ligne_de_calcul(ligne):
+    return bool(_LIGNE_DE_CALCUL.search(ligne))
 
 
 def est_un_nom_de_donnee(ligne, position, extension):
@@ -105,11 +111,11 @@ def est_un_nom_de_donnee(ligne, position, extension):
     m = _NOM_DE_DONNEE.match(ligne, position)
     if not m:
         return False
-    suite, avant = m["suite"], ligne[:position]
+    suite, avant = m["suite"], ligne[max(0, position - RECUL_MAX):position]
     if suite.startswith(":") and not suite.startswith("::") and not avant.endswith((":", ".")):
         return True         # une clé : « sha1: valeur »
     if extension == ".rb" and re.search(r"(?<!:):$", avant):
-        return not _LIGNE_DE_CALCUL.search(ligne)       # « t.string :sha1 », pas « digest(:sha1) »
+        return not _est_une_ligne_de_calcul(ligne)       # « t.string :sha1 », pas « digest(:sha1) »
     receveur = _RECEVEUR.search(avant)
     return bool(receveur and not suite.lstrip().startswith(("(", ".", ":"))
                 and receveur["receveur"][0] not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"

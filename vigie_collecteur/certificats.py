@@ -7,7 +7,8 @@ l'éditeur, hors du CBOM.
 import base64
 import re
 
-PEM_CERTIFICAT = re.compile(rb"-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+?)-----END CERTIFICATE-----")
+# « ++ » ne revient jamais en arrière : un faux certificat plein de lignes vides se lit en un seul passage.
+PEM_CERTIFICAT = re.compile(rb"-----BEGIN CERTIFICATE-----\s([A-Za-z0-9+/=\s]++)-----END CERTIFICATE-----")
 PEM_CLE_PRIVEE = re.compile(rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")
 EXTENSIONS = frozenset({".pem", ".crt", ".cer", ".der", ".key"})
 # Magasins de clés (PKCS #12, Java, Bouncy Castle) : chiffrés par un mot de passe, ils contiennent souvent
@@ -111,7 +112,12 @@ def dans_le_fichier(octets, der_brut=False):
     `der_brut` : le fichier peut être un certificat DER sans enveloppe PEM
     (.der, .cer, .crt). Jamais pour un .key, qui serait une clé privée."""
     lus, illisibles = [], 0
-    blocs = [base64.b64decode(b"".join(m[1].split()), validate=False) for m in PEM_CERTIFICAT.finditer(octets)]
+    blocs = []
+    for m in PEM_CERTIFICAT.finditer(octets):
+        try:
+            blocs.append(base64.b64decode(b"".join(m[1].split()), validate=False))
+        except ValueError:
+            blocs.append(b"")   # base64 tronqué : compté comme illisible
     if not blocs and der_brut and octets[:1] == b"\x30":
         blocs = [octets]
     for bloc in blocs:
