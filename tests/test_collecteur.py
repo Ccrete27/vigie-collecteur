@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import tempfile
+import time
 import unittest
 
 from vigie_collecteur import (algorithmes, appels, certificats, cli, collecte, contexte, cyclonedx, imports, manifestes,
@@ -1070,6 +1071,46 @@ jdk.tls.disabledAlgorithms=SSLv3, TLSv1, TLSv1.1, RC4, DES, \\
     MD5withRSA, DH keySize < 1024
 jdk.tls.namedGroups=x25519, secp256r1
 """
+
+
+PIEGES = {
+    "certificat plein de lignes vides": ("a.pem", "-----BEGIN CERTIFICATE-----" + "\n" * 60_000),
+    "noms d'algorithmes à la suite": ("a.js", "md5 " * 30_000),
+    "symboles Ruby à la suite": ("a.rb", ":md5 " * 40_000),
+    "lignes vides en Rust": ("a.rs", "\n" * 60_000 + "rsa::x"),
+    "« use » jamais terminés": ("b.rs", "use a\n" * 60_000 + "rsa::x"),
+    "« pub( » jamais fermés": ("c.rs", "pub(\n" * 60_000 + "rsa::x"),
+    "import suivi d'espaces": ("b.js", "import crypto from 'crypto'\nimport " + " " * 40_000 + "md5"),
+    "accolades jamais fermées": ("c.js", "import crypto from 'crypto'\n" + "const {" * 40_000 + "md5"),
+}
+
+
+class FichiersPieges(unittest.TestCase):
+    """Le collecteur lit du code qu'il ne connaît pas : aucun fichier ne doit l'occuper longtemps.
+
+    Chaque texte ci-dessous demandait de plusieurs secondes à plusieurs minutes avant la 0.6.2, et quatre
+    fois plus à chaque doublement de sa taille. Il se lit maintenant en une fraction de seconde."""
+
+    def test_aucun_fichier_ne_retient_le_collecteur(self):
+        for cas, (nom, texte) in PIEGES.items():
+            with self.subTest(cas), depot({nom: texte}) as racine:
+                depart = time.process_time()
+                collecte.collecter(racine)
+                self.assertLess(time.process_time() - depart, 2)
+
+    def test_un_certificat_au_base64_tronque_est_compte_illisible(self):
+        enveloppe = b"-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n"
+        bon = (DONNEES / "ec-p256.pem").read_bytes()
+        lus, illisibles, _ = certificats.dans_le_fichier(enveloppe % b"AAAAA" + bon)
+        self.assertEqual((len(lus), illisibles), (1, 1))
+
+    def test_un_verrou_trop_imbrique_est_illisible(self):
+        with depot({"package-lock.json": '{"packages":' + "[" * 200_000}) as racine:
+            self.assertEqual(collecte.collecter(racine).illisibles, [("package-lock.json", "illisible (RecursionError)")])
+
+    def test_un_use_apres_un_module_reste_lu(self):
+        self.assertEqual(imports.noms_rust_du_fichier("\n\n  pub(crate) mod rsa;\n\tuse openssl::{\n  aes,\n};\nuse x"),
+                         {"rsa", "openssl", "aes"} - {"openssl"})
 
 
 class Tls(unittest.TestCase):

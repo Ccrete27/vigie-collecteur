@@ -69,7 +69,7 @@ def collecter(racine):
                 continue
             try:
                 composants.update(lecteur(texte, relatif))
-            except (ValueError, KeyError, TypeError, AttributeError) as erreur:
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as erreur:
                 inventaire.illisibles.append((relatif, f"illisible ({type(erreur).__name__})"))
         elif extension in certificats.EXTENSIONS:
             octets = parcours.lire(racine, relatif, binaire=True)

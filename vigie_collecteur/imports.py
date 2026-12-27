@@ -177,7 +177,7 @@ MOTIFS = {
     PYTHON: (re.compile(r"^\s*(?P<cle>import)\s+(?P<module>[\w.]+(?:\s*,\s*[\w.]+)*)"),
              re.compile(r"^\s*(?P<cle>from)\s+(?P<module>[\w.]+)\s+import\b")),
     JAVASCRIPT: (re.compile(r"(?<![\w$.])(?P<cle>from)\s*['\"](?P<module>[^'\"]+)['\"]"),
-                 re.compile(r"(?<![\w$.])(?P<cle>import)\s*\(?\s*['\"](?P<module>[^'\"]+)['\"]"),
+                 re.compile(r"(?<![\w$.])(?P<cle>import)\s*(?:\(\s*)?['\"](?P<module>[^'\"]+)['\"]"),
                  re.compile(r"(?<![\w$.])(?P<cle>require)\s*\(\s*['\"](?P<module>[^'\"]+)['\"]\s*\)")),
     GO: (re.compile(r"^\s*(?P<cle>import)\s+(?:[\w.]+\s+)?\"(?P<module>[^\"]+)\""),),
     RUST: (re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?P<cle>use)\s+(?:::)?(?P<module>\w+)"),
@@ -261,8 +261,9 @@ def dans_le_texte(lignes, extension):
 # Rust : un chemin complet (« rsa::pkcs8:: ») nomme le paquet, sauf si le fichier donne ce nom à autre chose.
 _CHEMIN_RUST = re.compile(r"(?<![\w:$])(?:::)?(?P<nom>" + "|".join(
     sorted(p for b in CATALOGUE for langue, p in b.modules if langue == RUST)) + r")::")
-_MODULE_RUST = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)", re.MULTILINE)
-_USE_RUST = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);", re.MULTILINE)
+# Le retrait reste sur sa ligne (« [^\S\n]* ») : des milliers de lignes vides se lisent une seule fois.
+_MODULE_RUST = re.compile(r"^[^\S\n]*(?:pub(?:\([^)\n]*\))?\s+)?mod\s+(\w+)", re.MULTILINE)
+_USE_RUST = re.compile(r"^[^\S\n]*(?:pub(?:\([^)\n]*\))?\s+)?use\s+([^;]+);", re.MULTILINE)
 _LIE_RUST = re.compile(r"(\w+)(?:\s*::\s*\{\s*self\b|\s+as\s+(\w+)|(?!\s*::|\w))")
 
 
@@ -270,7 +271,8 @@ def noms_rust_du_fichier(texte):
     """Les noms qu'un fichier Rust lie lui-même : ses modules, et ce que ses « use » prennent
     dans un autre paquet. Après `use openssl::rsa;`, « rsa:: » n'est pas le paquet rsa."""
     noms = set(_MODULE_RUST.findall(texte))
-    for m in _USE_RUST.finditer(texte):
+    # Après le dernier « ; », aucun « use » ne se termine : inutile de le chercher jusqu'au bout du fichier.
+    for m in _USE_RUST.finditer(texte[:texte.rfind(";") + 1]):
         racine = re.match(r"\W*(\w*)", m[1])[1]       # `use rsa::{self, …}` garde rsa au paquet
         noms.update({lie[2] or lie[1] for lie in _LIE_RUST.finditer(m[1])} - {racine})
     return noms
